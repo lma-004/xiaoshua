@@ -68,11 +68,20 @@
 8. 实现文件：`src/js/core.js`（`applySignal` / `setReason` / `markMastered` / `reviewQueue` / `chapterStats` / `pickSupplement` / `reasonStats`）、`src/js/app.js`（`viewReview` / `reviewBanner` / `weakCard` / `reasonCard`）、`src/css/styles.css`（`.week-dots` / `.chip-sm`）、`tests/review.test.js`（16 项）
 9. 核验脚本：`tools/review-shots.js` → `tools/shots/b1-0*.png`（首页通告条 / 复习页 / 错因 / 信号 / 错题本筛选 / 薄弱章节 / 设置开关 / 补 20 题）
 
-## 批次 2 · AI 小助手
+## 批次 2 · AI 小助手（已完成）
 
-BYOK：智谱 GLM-4-Flash / 通义 qwen-flash / 豆包方舟 / 硅基流动 + 自定义 Base URL + 可选 Ollama；
-做题页右下浮钮 + 右侧抽屉；自动附带当前题；快捷问三种；流式输出；`safeStorage` 加密存 Key；
-上下文只传当前题 + 上一轮摘要，显示 token 估算。
+1. BYOK：软件不带 Key。预置智谱 GLM-4-Flash / 通义 qwen-flash / 豆包方舟 / 硅基流动 + 自定义 Base URL（同学可共用中转）+ 本地 Ollama 兜底
+2. 存储：Key 写在本机 `%APPDATA%/408-Quiz/ai.json`，与学习数据（`snapshot.json`）分开，导出学习记录不会带出 Key；设置页留空表示不修改已存 Key
+3. 链路：渲染层 `Store.aiChat` → 主进程 `ipcMain.handle('ai:chat')` → 站在主进程 `fetch` 调 `${baseUrl}/chat/completions`；渲染层不直接联网，CSP 不用放宽
+4. UI：做题页右下角浮钮（`Ctrl+J` 也可开）→ 右侧抽屉；顶部上下文条显示当前题摘要 + 我选的选项；四个快捷问（讲细一点 / 我选的错在哪 / 换个例子 / 考什么知识点）+ 自由输入；回答走 `Md.render` 渲染
+5. 提示词：`buildAiMessages` 自动附带科目/章节/题型/题干/选项/正确答案/题库解析/我的选择/判定结果；题干与解析各截断 1500 字；system 里要求结论先行、计算写中间值、纠错要具体、不编教材页码
+6. 追问：最近两轮问答随请求带上（最多 4 条历史），当前题每次重新附带
+7. 设置页「AI 小助手（BYOK）」卡：供应商下拉（切换自动填 Base URL 与模型）、模型名、Base URL、Key、测试连接、保存、去对应平台拿 Key
+8. 错误人话化：401/403 Key 不对、404 Base URL 或模型名不对、429 额度用完、超时说"等了 N 秒没响应"
+9. 实现文件：`src/js/core.js`（`AI_PROVIDERS` / `AI_MODES` / `buildAiMessages` / `checkAiConfig` / `parseAiResponse` / `cleanAiText`）、`src/js/ai.js`（抽屉）、`src/js/app.js`（设置卡与事件、`aiContext`）、`main.js`（`ai:*` IPC）、`preload.js`、`src/css/styles.css`（`.ai-*`）
+10. 核验：`tests/ai.test.js`（36 项）+ `tools/ai-check.js` 配 `tools/mock-openai.js`（本地假接口，不花钱）跑通真实点击链路：浮钮 / 未配置引导 / 上下文条 / 快捷问 / Markdown / 追问带历史 / 供应商切换 / 测试连接
+
+未做（留给后续）：流式输出（现在是等整段返回，最长 60 秒）、`safeStorage` 加密、token 估算显示。
 
 ## 批次 3 · 做题体验
 

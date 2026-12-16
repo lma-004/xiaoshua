@@ -57,6 +57,12 @@
     exportState: (state) => api.exportState(state),
     importState: () => api.importState(),
     resetState: () => api.resetState(),
+    /** AI 小助手（BYOK）：配置与请求都走主进程，渲染层不直接联网 */
+    aiGetConfig: () => api.aiGetConfig(),
+    aiSetConfig: (cfg) => api.aiSetConfig(cfg),
+    aiTest: (cfg) => api.aiTest(cfg),
+    aiChat: (payload) => api.aiChat(payload),
+    openExternal: (url) => api.openExternal(url),
     available: !!api
   };
 })();

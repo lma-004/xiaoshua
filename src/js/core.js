@@ -895,6 +895,180 @@
     };
   }
 
+  /* ---------------- AI 小助手（批次 2，BYOK） ---------------- */
+
+  /**
+   * 预置供应商：全部走 OpenAI 兼容的 /chat/completions，
+   * 软件本身不带任何 Key，用户在设置页自填。
+   */
+  const AI_PROVIDERS = [
+    {
+      id: 'zhipu', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+      model: 'glm-4-flash', keyUrl: 'https://bigmodel.cn/', note: 'GLM-4-Flash 免费额度，注册即有'
+    },
+    {
+      id: 'qwen', name: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      model: 'qwen-flash', keyUrl: 'https://bailian.console.aliyun.com/', note: 'qwen-flash 有免费额度，百炼控制台取 Key'
+    },
+    {
+      id: 'ark', name: '豆包方舟', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      model: 'doubao-seed-1-6-flash-250715', keyUrl: 'https://console.volcengine.com/ark', note: '模型名可填接入点 ID（ep-xxxx）'
+    },
+    {
+      id: 'siliconflow', name: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1',
+      model: 'Qwen/Qwen2.5-7B-Instruct', keyUrl: 'https://cloud.siliconflow.cn/', note: '小模型免费，适合只问解析'
+    },
+    {
+      id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1',
+      model: 'qwen2.5:7b', keyUrl: 'https://ollama.com/', note: '离线兜底，不需要 Key'
+    },
+    {
+      id: 'custom', name: '自定义（中转/自建）', baseUrl: '', model: '', keyUrl: '', note: '填 OpenAI 兼容的 Base URL，同学可共用中转'
+    }
+  ];
+  const AI_PROVIDER_MAP = AI_PROVIDERS.reduce((o, p) => (o[p.id] = p, o), {});
+
+  /** 快捷问：每个都自带"怎么问"，避免用户自己组织语言 */
+  const AI_MODES = [
+    { key: 'detail', label: '讲细一点', ask: '把这道题讲细一点：先讲考点，再一步步推导为什么选这个答案，最后说清其他选项错在哪。' },
+    { key: 'whereWrong', label: '我选的错在哪', ask: '我选的答案是错的，请只针对我的选择分析：我可能是在哪一步想错了，为什么会掉进这个坑，下次怎么避免。' },
+    { key: 'example', label: '换个例子', ask: '用一道更小的例子或一个生活化的类比重新解释这个考点，让我先建立直觉，再回到本题。' },
+    { key: 'related', label: '考什么知识点', ask: '这道题在考纲里对应哪个知识点？这个知识点还常怎么出题？我该优先补哪一小块。' }
+  ];
+  const AI_MODE_MAP = AI_MODES.reduce((o, m) => (o[m.key] = m, o), {});
+
+  const AI_SYSTEM_PROMPT = [
+    '你是考研 408（数据结构、计算机组成原理、操作系统、计算机网络）的助教，服务对象是正在刷真题的学生。',
+    '回答要求：',
+    '1. 结论先行：第一句直接给出答案或判断，不要客套。',
+    '2. 讲原理不讲套话：涉及计算必须写出算式和每一步的中间值，涉及过程必须说清触发条件和顺序（如缺页、中断、拥塞窗口、流水线冲突）。',
+    '3. 纠错要具体：如果学生的选择是错的，指出他在哪一步、用了哪个错误前提，而不是笼统说"概念不清"。',
+    '4. 篇幅克制：默认 200 字以内；学生要求"讲细一点"时才展开，可用小标题和列表。',
+    '5. 只谈本题相关的知识；不确定的内容明说"这题解析没写清，需要查教材"，不要编造教材页码或数据。',
+    '6. 用 Markdown 输出，公式用 $...$ 或代码块，不要输出 HTML。'
+  ].join('\n');
+
+  function aiClip(text, n) {
+    const t = String(text == null ? '' : text);
+    const max = n || 1200;
+    return t.length > max ? t.slice(0, max) + '…（后略）' : t;
+  }
+
+  /** 把一道题摊平成给模型看的纯文本（不含 Markdown 图片标记以外的装饰） */
+  function questionToText(q) {
+    if (!q) return '';
+    const lines = [];
+    lines.push('科目：' + (q.subject || '未分类') + '　章节：' + (q.chapter || '未分章') +
+      '　题型：' + (TYPE_LABELS[q.type] || q.type) + '　分值：' + (q.score || 0));
+    lines.push('题干：' + aiClip(q.stem, 1500));
+    if (Array.isArray(q.options) && q.options.length) {
+      lines.push('选项：');
+      q.options.forEach(o => lines.push('  ' + o.key + '. ' + aiClip(o.text, 300)));
+    }
+    if (Array.isArray(q.answer) && q.answer.length) lines.push('正确答案：' + q.answer.join(''));
+    if (q.answerText) lines.push('参考答案：' + aiClip(q.answerText, 1500));
+    if (q.explanation) lines.push('题库解析：' + aiClip(q.explanation, 1500));
+    return lines.join('\n');
+  }
+
+  /**
+   * 组装发给模型的 messages。自动附带当前题的题干/选项/答案/解析、我选了什么、判定结果。
+   * @param {object} ctx {question, picked, judged, mode, text}
+   */
+  function buildAiMessages(ctx) {
+    const c = ctx || {};
+    const q = c.question || null;
+    const mode = AI_MODE_MAP[c.mode] || null;
+    const parts = [];
+    if (q) parts.push('【当前题目】\n' + questionToText(q));
+    const picked = Array.isArray(c.picked) ? c.picked : [];
+    if (picked.length) {
+      let line = '【我的选择】' + picked.join('');
+      if (c.judged) {
+        const j = c.judged;
+        const st = j.status === 'correct' ? '答对' : (j.status === 'partial' ? '部分正确' : (j.status === 'blank' ? '未作答' : '答错'));
+        line += '（判定：' + st + '，得 ' + j.gained + '/' + j.full + ' 分）';
+      }
+      parts.push(line);
+    } else if (q && c.judged) {
+      parts.push('【我的选择】未作答（判定：' + (c.judged.status || '未判定') + '）');
+    }
+    const asks = [];
+    if (mode) asks.push(mode.ask);
+    const extra = String(c.text || '').trim();
+    if (extra) asks.push(extra);
+    if (!asks.length) asks.push('讲讲这道题。');
+    parts.push('【我的问题】' + asks.join('\n'));
+    return [
+      { role: 'system', content: AI_SYSTEM_PROMPT },
+      { role: 'user', content: parts.join('\n\n') }
+    ];
+  }
+
+  /** 规范化 AI 配置：缺字段按供应商默认值补齐，Key 去空格 */
+  function normalizeAiConfig(cfg) {
+    const c = cfg || {};
+    const preset = AI_PROVIDER_MAP[c.provider] || AI_PROVIDER_MAP.zhipu;
+    return {
+      provider: preset.id,
+      baseUrl: String(c.baseUrl || preset.baseUrl || '').trim().replace(/\/+$/, ''),
+      model: String(c.model || preset.model || '').trim(),
+      key: String(c.key || '').trim(),
+      temperature: c.temperature == null ? 0.3 : Number(c.temperature),
+      timeoutMs: c.timeoutMs == null ? 60000 : Number(c.timeoutMs),
+      updatedAt: c.updatedAt || ''
+    };
+  }
+
+  /** 保存/发起请求前校验，返回人话错误 */
+  function checkAiConfig(cfg) {
+    const c = normalizeAiConfig(cfg);
+    const errors = [];
+    const warnings = [];
+    if (!/^https?:\/\//i.test(c.baseUrl)) errors.push('Base URL 要以 http:// 或 https:// 开头');
+    if (!c.model) errors.push('模型名不能为空');
+    const isLocal = /^(https?:\/\/)?(127\.0\.0\.1|localhost)(:|\/|$)/i.test(c.baseUrl);
+    if (!c.key && !isLocal) errors.push('还没填 API Key');
+    if (!isLocal && /_KEY|YOUR_KEY|xxx/i.test(c.key)) errors.push('Key 看起来还是占位符');
+    if (/\/chat\/completions$/.test(c.baseUrl)) warnings.push('Base URL 填到 /v1 就行，不用带 /chat/completions');
+    if (c.provider === 'ark' && !/^(ep-|doubao-)/.test(c.model)) warnings.push('方舟的模型名一般以 ep-（接入点 ID）或 doubao- 开头');
+    return { ok: errors.length === 0, errors: errors, warnings: warnings, config: c };
+  }
+
+  /** OpenAI 兼容请求体；stream 固定 false，主进程一次性取回 */
+  function aiRequestBody(cfg, messages) {
+    const c = normalizeAiConfig(cfg);
+    return {
+      model: c.model,
+      messages: messages || [],
+      temperature: Number.isFinite(c.temperature) ? c.temperature : 0.3,
+      stream: false
+    };
+  }
+
+  /** 从接口响应里取正文；兼容 reasoning_content / 数组式 content */
+  function parseAiResponse(json) {
+    if (!json || typeof json !== 'object') return '';
+    const choice = (json.choices && json.choices[0]) || null;
+    const msg = choice && (choice.message || choice.delta) || null;
+    let text = msg && msg.content;
+    if (Array.isArray(text)) text = text.map(p => (typeof p === 'string' ? p : (p && p.text) || '')).join('');
+    if (!text && msg && msg.reasoning_content) text = msg.reasoning_content;
+    if (!text && typeof json.output_text === 'string') text = json.output_text;
+    if (!text && Array.isArray(json.output) && json.output[0] && Array.isArray(json.output[0].content)) {
+      text = json.output[0].content.map(p => p.text || '').join('');
+    }
+    return String(text || '').trim();
+  }
+
+  /** 模型偶尔会带 ``` 包裹或"好的，以下是"这类开场，清洗一下 */
+  function cleanAiText(text) {
+    let t = String(text || '').trim();
+    t = t.replace(/^```(?:markdown|md|text)?\s*/i, '').replace(/```\s*$/, '');
+    t = t.replace(/^(好的|当然|没问题)[，,。!！]\s*/,'');
+    return t.trim();
+  }
+
   /** 掌握度建议值：给用户一个直观的"掌握率" */
   function masteryRate(state) {
     const s = ensureState(state);
@@ -912,6 +1086,9 @@
     parseCSV, csvToQuestions, parseBankText,
     pickQuestions, buildPaper, judge, sameSet,
     ensureState, migrateState, nextDue, applyAnswer, computeStats, masteryRate, mulberry32,
-    applySignal, setReason, markMastered, dueDiff, reviewQueue, chapterStats, pickSupplement, reasonStats
+    applySignal, setReason, markMastered, dueDiff, reviewQueue, chapterStats, pickSupplement, reasonStats,
+    AI_PROVIDERS, AI_PROVIDER_MAP, AI_MODES, AI_MODE_MAP, AI_SYSTEM_PROMPT,
+    aiClip, questionToText, buildAiMessages, normalizeAiConfig, checkAiConfig,
+    aiRequestBody, parseAiResponse, cleanAiText
   };
 });

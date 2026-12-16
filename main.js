@@ -23,6 +23,7 @@ let BANK_URL_PREFIX = '';
 let STATE = null;      // 主进程持有的权威状态
 let SEQ = 0;           // 事件序号
 let EVENTS_SINCE_SNAPSHOT = 0;
+let AI_FILE = '';      // AI 配置（含 Key），与学习数据分开放，导出学习记录不会带出 Key
 
 /* ---------------- 目录初始化 ---------------- */
 
@@ -41,6 +42,7 @@ function initDirs() {
   STATE_FILE = path.join(userData, 'state.json');          // v1 旧文件，只读 + 迁移
   SNAPSHOT_FILE = path.join(userData, 'snapshot.json');    // v2 快照
   EVENTS_FILE = path.join(userData, 'events.jsonl');       // v2 作答事件日志
+  AI_FILE = path.join(userData, 'ai.json');                // AI 配置（BYOK，含 Key，不进学习数据）
   MARKER = path.join(userData, '.initialized');
   BANK_URL_PREFIX = pathToFileURL(BANK_DIR).href;
   if (!fs.existsSync(BANK_DIR)) fs.mkdirSync(BANK_DIR, { recursive: true });
@@ -390,6 +392,41 @@ function registerIpc() {
     } catch (e) { return { ok: false, error: e.message }; }
   });
 
+  /* ---- AI 小助手：配置只在本机，请求走主进程（渲染层不直接联网） ---- */
+
+  ipcMain.handle('ai:config:get', () => readAiConfig());
+
+  ipcMain.handle('ai:config:set', (e, cfg) => saveAiConfig(cfg));
+
+  ipcMain.handle('ai:test', async (e, cfg) => {
+    const check = Core.checkAiConfig(cfg || {});
+    if (!check.ok) return { ok: false, errors: check.errors };
+    const t0 = Date.now();
+    const r = await aiPost(check.config, Core.aiRequestBody(check.config, [
+      { role: 'user', content: '只回复两个字：可以' }
+    ]), 25000);
+    if (!r.ok) return { ok: false, error: r.error, status: r.status };
+    return { ok: true, text: r.text.slice(0, 40), ms: Date.now() - t0, model: check.config.model };
+  });
+
+  ipcMain.handle('ai:chat', async (e, payload) => {
+    const p = payload || {};
+    const saved = readJsonSafe(AI_FILE) || {};
+    const check = Core.checkAiConfig(p.config || saved);
+    if (!check.ok) return { ok: false, needsConfig: true, errors: check.errors };
+    const messages = Array.isArray(p.messages) ? p.messages.slice(-6) : [];
+    if (!messages.length) return { ok: false, error: '没有要问的内容' };
+    // 每次请求都从磁盘读配置，设置页改完立刻生效，不用重启
+    const r = await aiPost(check.config, Core.aiRequestBody(check.config, messages), check.config.timeoutMs);
+    return Object.assign({ model: check.config.model }, r);
+  });
+
+  ipcMain.handle('shell:open', async (e, url) => {
+    if (!/^https?:\/\//i.test(String(url || ''))) return { ok: false };
+    await shell.openExternal(String(url));
+    return { ok: true };
+  });
+
   ipcMain.handle('template:save', async (e, kind) => {
     const isCsv = kind !== 'json';
     const r = await dialog.showSaveDialog(win, {
@@ -428,6 +465,72 @@ function templateText(kind) {
   const row2 = '操作系统,内存管理,主观,某系统页大小4KB、逻辑地址32位，求页表项数并划分地址结构,,,,,写出完整解答过程,考查页表长度计算,3,10,分页';
   return [header, row1, row2].join('\n');
 }
+
+/* ---------------- AI 小助手（BYOK，Key 只存本机 ai.json） ---------------- */
+
+function readAiConfig() {
+  const raw = readJsonSafe(AI_FILE) || {};
+  const cfg = Core.normalizeAiConfig(raw);
+  return { ok: true, config: cfg, hasKey: !!String(raw.key || '').trim(), file: AI_FILE };
+}
+
+function saveAiConfig(incoming) {
+  const old = readJsonSafe(AI_FILE) || {};
+  const check = Core.checkAiConfig(incoming || {});
+  const cfg = check.config;
+  // 用户留空表示"不修改已保存的 Key"，避免每次保存都要重填
+  if (!cfg.key && old.key && String(old.baseUrl || '') === cfg.baseUrl) cfg.key = old.key;
+  const recheck = Core.checkAiConfig(cfg);
+  if (!recheck.ok) return { ok: false, errors: recheck.errors, warnings: recheck.warnings };
+  cfg.updatedAt = new Date().toISOString();
+  try {
+    fs.writeFileSync(AI_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+    return { ok: true, config: cfg, warnings: recheck.warnings };
+  } catch (e) {
+    return { ok: false, errors: ['写入配置失败：' + e.message] };
+  }
+}
+
+function aiErrorMessage(status, detail) {
+  const d = String(detail || '').slice(0, 200);
+  if (status === 401 || status === 403) return 'Key 不对或没有该模型的权限（HTTP ' + status + '）' + (d ? '：' + d : '');
+  if (status === 404) return 'Base URL 或模型名不对（HTTP 404）' + (d ? '：' + d : '');
+  if (status === 429) return '免费额度用完了或请求太频繁（HTTP 429），等一会儿或换个供应商';
+  if (status >= 500) return '模型服务端出错（HTTP ' + status + '），稍后重试';
+  return '请求失败（HTTP ' + status + '）' + (d ? '：' + d : '');
+}
+
+async function aiPost(cfg, body, timeoutMs) {
+  const ms = timeoutMs || 60000;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  const headers = { 'content-type': 'application/json' };
+  if (cfg.key) headers.authorization = 'Bearer ' + cfg.key;
+  try {
+    const res = await fetch(cfg.baseUrl + '/chat/completions', {
+      method: 'POST', headers: headers, body: JSON.stringify(body), signal: ctrl.signal
+    });
+    const raw = await res.text();
+    let json = null;
+    try { json = JSON.parse(raw); } catch (e) { /* 有些网关返回纯文本错误 */ }
+    if (!res.ok) {
+      const detail = (json && ((json.error && (json.error.message || json.error.code)) || json.message)) || raw;
+      return { ok: false, status: res.status, error: aiErrorMessage(res.status, detail) };
+    }
+    const content = Core.parseAiResponse(json);
+    if (!content) return { ok: false, status: res.status, error: '模型没有返回内容：' + String(raw).slice(0, 160) };
+    return { ok: true, text: Core.cleanAiText(content), usage: (json && json.usage) || null };
+  } catch (e) {
+    if (e && (e.name === 'AbortError' || e.name === 'TimeoutError')) {
+      return { ok: false, error: '等了 ' + Math.round(ms / 1000) + ' 秒没有响应，可能是网络卡住或模型排队，换个模型或稍后再试' };
+    }
+    return { ok: false, error: '连不上 ' + cfg.baseUrl + '：' + (e && e.message ? e.message : '未知网络错误') };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+
 
 /* ---------------- 自定义协议：quizimg://bank/… ---------------- */
 

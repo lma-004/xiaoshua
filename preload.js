@@ -13,5 +13,10 @@ contextBridge.exposeInMainWorld('api', {
   exportState: (state) => ipcRenderer.invoke('state:export', state),
   importState: () => ipcRenderer.invoke('state:import'),
   resetState: () => ipcRenderer.invoke('state:reset'),
-  saveTemplate: (kind) => ipcRenderer.invoke('template:save', kind)
+  saveTemplate: (kind) => ipcRenderer.invoke('template:save', kind),
+  aiGetConfig: () => ipcRenderer.invoke('ai:config:get'),
+  aiSetConfig: (cfg) => ipcRenderer.invoke('ai:config:set', cfg),
+  aiTest: (cfg) => ipcRenderer.invoke('ai:test', cfg),
+  aiChat: (payload) => ipcRenderer.invoke('ai:chat', payload),
+  openExternal: (url) => ipcRenderer.invoke('shell:open', url)
 });

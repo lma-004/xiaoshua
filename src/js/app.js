@@ -16,6 +16,7 @@
     exam: null,
     report: null,
     timer: null,
+    ai: { config: null, hasKey: false },
     setup: { subjects: [], chapters: [], count: 20, order: 'random', scope: 'all', year: '' },
     bankText: '',
     bootError: null
@@ -44,12 +45,44 @@
       app.info = await Store.info();
       app.state = await Store.loadState();
       await reloadBank();
+      await loadAiConfig();
     } catch (e) {
       app.bootError = e.message;
       app.state = C.ensureState({});
     }
     renderNav();
     go('home');
+    if (window.Ai) {
+      Ai.mount({ getContext: aiContext, openSettings: () => go('settings') });
+      Ai.setVisible(false);
+    }
+  }
+
+  async function loadAiConfig() {
+    try {
+      const r = await Store.aiGetConfig();
+      app.ai = { config: (r && r.config) || null, hasKey: !!(r && r.hasKey) };
+    } catch (e) {
+      app.ai = { config: null, hasKey: false };
+    }
+  }
+
+  /** 给 AI 小助手的上下文：当前这道题 + 我选了什么 + 是否已判定 */
+  function aiContext() {
+    if (app.route === 'practice' && app.practice && !app.practice.finished) {
+      const q = curQ();
+      if (!q) return null;
+      const a = app.practice.answers[q.id] || {};
+      return { question: q, picked: a.choice || [], judged: app.practice.judged[q.id] || null };
+    }
+    if (app.route === 'exam' && app.exam) {
+      const item = app.exam.items[app.exam.idx];
+      const q = item && app.qmap.get(item.qid);
+      if (!q) return null;
+      const a = app.exam.answers[q.id] || {};
+      return { question: q, picked: a.choice || [], judged: null };
+    }
+    return null;
   }
 
   async function reloadBank() {
@@ -124,6 +157,10 @@
     if (app.route === 'practice' || app.route === 'exam') view.scrollTop = 0;
     else view.scrollTop = sameRoute ? prevScroll : 0;
     renderNav();
+    if (window.Ai) {
+      Ai.setVisible(app.route === 'practice' || app.route === 'exam');
+      if (Ai.isOpen()) Ai.render();
+    }
   }
 
   function topRightHtml() {
@@ -1375,12 +1412,71 @@
         '<div class="hint mt12">数据文件：<span class="mono">' + esc(p.stateFile || '') + '</span></div>' +
       '</div>' +
     '</div>' +
+    aiCard() +
     '<div class="card mt16"><div class="card-title">关于</div>' +
       '<div class="small muted" style="line-height:2">' +
       '408 刷题 v' + esc(p.version || '1.0.0') + ' · Electron ' + esc(p.electron || '-') + ' · ' + esc(p.platform || '-') + '<br>' +
       '题库结构：数据结构 45 分 / 计算机组成原理 45 分 / 操作系统 35 分 / 计算机网络 25 分，总分 150 分，考试时间 180 分钟。<br>' +
-      '快捷键：练习中按 <span class="kbd">A</span>~<span class="kbd">F</span> 选项，<span class="kbd">1</span>~<span class="kbd">6</span> 选项，<span class="kbd">Enter</span> 提交 / 下一题，<span class="kbd">←</span> <span class="kbd">→</span> 翻题，<span class="kbd">F</span> 收藏本题，<span class="kbd">Esc</span> 关闭弹层。' +
+      '快捷键：练习中按 <span class="kbd">A</span>~<span class="kbd">F</span> 选项，<span class="kbd">1</span>~<span class="kbd">6</span> 选项，<span class="kbd">Enter</span> 提交 / 下一题，<span class="kbd">←</span> <span class="kbd">→</span> 翻题，<span class="kbd">F</span> 收藏本题，<span class="kbd">Ctrl</span>+<span class="kbd">J</span> 打开 AI 小助手，<span class="kbd">Esc</span> 关闭弹层。' +
       '</div></div>';
+  }
+
+  /* ===== 设置里的 AI 小助手（BYOK） ===== */
+
+  function aiPreset(id) {
+    return C.AI_PROVIDER_MAP[id] || C.AI_PROVIDER_MAP.zhipu;
+  }
+
+  function aiCard() {
+    const cfg = app.ai.config || C.normalizeAiConfig({ provider: 'zhipu' });
+    const preset = aiPreset(cfg.provider);
+    const hasKey = app.ai.hasKey;
+    return '<div class="card mt16"><div class="card-title">AI 小助手（BYOK）</div>' +
+      '<div class="card-desc">软件本身不带任何 Key，用你自己的。智谱 GLM-4-Flash、通义 qwen-flash 注册就有免费额度，问解析够用。' +
+        'Key 只写在本机 <span class="mono">ai.json</span>，不会出现在导出的学习记录里。</div>' +
+      '<div class="grid grid-2">' +
+        '<div class="field"><label>模型供应商</label><select class="input" id="aiProvider" data-act="ai-provider">' +
+          C.AI_PROVIDERS.map(p => '<option value="' + p.id + '"' + (p.id === cfg.provider ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('') +
+        '</select></div>' +
+        '<div class="field"><label>模型名</label>' +
+          '<input class="input" id="aiModelInput" value="' + esc(cfg.model || '') + '" placeholder="' + esc(preset.model || '') + '" /></div>' +
+        '<div class="field"><label>Base URL</label>' +
+          '<input class="input" id="aiBaseUrl" value="' + esc(cfg.baseUrl || '') + '" placeholder="' + esc(preset.baseUrl || '') + '" /></div>' +
+        '<div class="field"><label>API Key</label>' +
+          '<input class="input" id="aiKey" type="password" autocomplete="off" value="" placeholder="' +
+            (hasKey ? '已保存，留空表示不修改' : (preset.id === 'ollama' ? '本地 Ollama 不需要填' : '粘贴你的 Key')) + '" /></div>' +
+      '</div>' +
+      '<div class="row" style="gap:10px;flex-wrap:wrap">' +
+        '<button class="btn" data-act="ai-test">测试连接</button>' +
+        '<button class="btn btn-primary" data-act="ai-save">保存 AI 设置</button>' +
+        (preset.keyUrl ? '<button class="btn btn-sm btn-ghost" data-act="ai-key-page">去 ' + esc(preset.name) + ' 拿 Key</button>' : '') +
+        '<span class="hint grow" id="aiNote">' + esc(preset.note || '') + '</span>' +
+      '</div>' +
+    '</div>';
+  }
+
+  /** 切换供应商：把 Base URL / 模型名填成该家的默认值（不清空已填的 Key） */
+  function applyAiPreset(id) {
+    const p = aiPreset(id);
+    const setIf = (eid, v) => { const n = document.getElementById(eid); if (n && v) n.value = v; };
+    setIf('aiBaseUrl', p.baseUrl);
+    setIf('aiModelInput', p.model);
+    const note = document.getElementById('aiNote');
+    if (note) note.textContent = p.note || '';
+    const keyEl = document.getElementById('aiKey');
+    if (keyEl) keyEl.placeholder = p.id === 'ollama' ? '本地 Ollama 不需要填' : (app.ai.hasKey ? '已保存，留空表示不修改' : '粘贴你的 Key');
+  }
+
+  /** 从设置页表单读出 AI 配置（Key 留空则不改变已保存的） */
+  function readAiForm() {
+    const g = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+    const provider = g('aiProvider') || (app.ai.config && app.ai.config.provider) || 'zhipu';
+    return {
+      provider: provider,
+      baseUrl: g('aiBaseUrl').trim(),
+      model: g('aiModelInput').trim(),
+      key: g('aiKey').trim()
+    };
   }
 
   /* ================= 题目详情弹层 ================= */
@@ -1741,6 +1837,37 @@
           render();
           break;
         }
+        case 'ai-provider': {
+          applyAiPreset(el.value);
+          break;
+        }
+        case 'ai-key-page': {
+          const cfgId = (document.getElementById('aiProvider') || {}).value || 'zhipu';
+          const p = aiPreset(cfgId);
+          if (p.keyUrl) Store.openExternal(p.keyUrl);
+          break;
+        }
+        case 'ai-save': {
+          const cfg = readAiForm();
+          const r = await Store.aiSetConfig(cfg);
+          if (!r || !r.ok) {
+            U.toast((r && r.errors && r.errors.join('；')) || '保存失败');
+            break;
+          }
+          await loadAiConfig();
+          if (window.Ai) Ai.refresh();
+          U.toast('AI 设置已保存');
+          render();
+          break;
+        }
+        case 'ai-test': {
+          const cfg = readAiForm();
+          U.toast('正在测试连接…');
+          const r = await Store.aiTest(cfg);
+          if (r && r.ok) U.toast('连接成功 · ' + r.model + ' · ' + r.ms + 'ms');
+          else U.toast('连接失败：' + ((r && (r.errors && r.errors.join('；')) || r.error) || '未知错误'));
+          break;
+        }
         case 'close-modal': U.closeModal(); break;
         case 'modal-mask': if (e.target.classList.contains('modal-mask')) U.closeModal(); break;
       }
@@ -1760,6 +1887,10 @@
 
     document.addEventListener('change', (e) => {
       const el = e.target;
+      if (el.dataset && el.dataset.act === 'ai-provider') {
+        applyAiPreset(el.value);
+        return;
+      }
       if (el.dataset && el.dataset.act === 'wrong-filter') {
         app.ui = app.ui || {};
         app.ui.wrongSubject = el.value;
@@ -1768,6 +1899,11 @@
     });
 
     document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'j') {
+        e.preventDefault();
+        if (window.Ai && (app.route === 'practice' || app.route === 'exam' || Ai.isOpen())) Ai.toggle();
+        return;
+      }
       if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
       if (document.querySelector('.modal') && e.key === 'Escape') { U.closeModal(); return; }
       if (app.route === 'practice' && app.practice && !app.practice.finished) {
