@@ -26,12 +26,14 @@ for (const f of files) {
     for (const [field, text] of Object.entries(fields)) {
       if (!text) continue;
       const s = String(text);
-      if (/\$/.test(s)) note(q.id, field, 'dollar', s.match(/.{0,30}\$.{0,30}/)[0]);
-      if (/\\[a-zA-Z]{2,}/.test(s)) note(q.id, field, 'backslash', s.match(/.{0,20}\\[a-zA-Z]+.{0,20}/)[0]);
-      if (/\[\[img:/.test(Md.render(s))) note(q.id, field, 'raw-marker', '');
+      const html = Md.render(s);
+      // 现在解析里有 $...$ 公式是正常的，要查的是"渲染完还漏在外面的符号"
+      const plain = html.replace(/<[^>]+>/g, '');
+      if (/\$/.test(plain)) note(q.id, field, 'dollar-left', plain.match(/.{0,30}\$.{0,30}/)[0]);
+      if (/\\[a-zA-Z]{2,}/.test(plain)) note(q.id, field, 'cmd-left', plain.match(/.{0,20}\\[a-zA-Z]+.{0,20}/)[0]);
+      if (/\[\[img:/.test(html)) note(q.id, field, 'raw-marker', '');
       const fences = (s.match(/^```/gm) || []).length;
       if (fences % 2) note(q.id, field, 'odd-fence', fences);
-      const html = Md.render(s);
       if (/<pre class="md-pre"><code>\s*<\/code><\/pre>/.test(html)) note(q.id, field, 'empty-code', '');
       // 表格列数不一致
       for (const m of html.matchAll(/<table class="md-table">[\s\S]*?<\/table>/g)) {

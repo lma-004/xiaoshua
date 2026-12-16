@@ -169,6 +169,35 @@ t('题库里已不存在的题不进队列', () => {
   assert.equal(Core.reviewQueue(s, ALL).total, 0);
 });
 
+console.log('\n[从错题本移除]');
+
+t('移除后：错题没了、复习队列也不再排它', () => {
+  let s = Core.migrateState({});
+  s = Core.applyAnswer(s, Q, { choice: ['A'] }, 2, DAY).state;   // 答错 → 进错题本 + 排程
+  assert.ok(s.wrong.Q1, '先确认进了错题本');
+  assert.ok(s.progress.Q1.due, '并排进了复习计划');
+  Core.forgetQuestion(s, 'Q1');
+  assert.equal(s.wrong.Q1, undefined, '错题记录删掉');
+  assert.equal(s.progress.Q1.due, '', '复习排程清空');
+  assert.equal(s.progress.Q1.mastery, 0);
+  assert.equal(Core.reviewQueue(s, ALL).total, 0, '不再出现在复习队列');
+});
+
+t('移除不清作答次数（总量统计不倒退）', () => {
+  let s = Core.migrateState({});
+  s = Core.applyAnswer(s, Q, { choice: ['A'] }, 2, DAY).state;
+  const attempts = s.progress.Q1.attempts;
+  Core.forgetQuestion(s, 'Q1');
+  assert.equal(s.progress.Q1.attempts, attempts, '作答次数保留');
+  assert.equal(s.progress.Q1.correct, 0, '答对次数保留');
+});
+
+t('移除不存在的题不报错', () => {
+  const s = Core.migrateState({});
+  Core.forgetQuestion(s, 'NOPE');
+  assert.equal(s.wrong.NOPE, undefined);
+});
+
 console.log('\n[薄弱章节]');
 
 t('缺口分 = 分值 × (1 - 正确率)，并降序', () => {

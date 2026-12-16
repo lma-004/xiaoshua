@@ -470,6 +470,9 @@ h3.md-h { font-size: 15px; }
 .ai-usage { font-size: 11px; color: var(--muted); margin-top: 3px; font-variant-numeric: tabular-nums; min-height: 0; }
 .ai-usage:empty { display: none; }
 
+/* 解析太薄时的兜底行 */
+.explain-ask { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+
 /* 设置页：AI 用量与花费 */
 .ai-usage-box { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
 .usage-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; }

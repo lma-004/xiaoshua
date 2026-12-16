@@ -103,8 +103,13 @@
       const end = src.indexOf('$', i + 1);
       if (end < 0) { out += ch; i++; continue; }
       const body = src.slice(i + 1, end);
-      const looksMath = body.length > 0 && body.length <= 160 && body.indexOf('\n') < 0 &&
-        (/[\\^_=+\-*\/<>,]/.test(body) || /^[A-Za-z][A-Za-z0-9]*\s*\([^)]*\)$/.test(body.trim()));
+      // 判据：body 里有中文（且没有强数学信号）就不是公式——「花 $5 买不到」不会被吃；
+      // 而 $m$、$127$、$-1,0,1$、$\frac{..}{..}$、$带宽=总线宽度$ 这些都要排版。
+      const bodyNoText = body.replace(/\\(?:text|mathrm|mathbf|textit)\{[^}]*\}/g, '');
+      const hasCJK = /[\u3400-\u9fff\uff00-\uffef]/.test(bodyNoText);
+      const strongMath = /[\\^_=|]|\d\s*[-+]\s*\d|[-+]\s*\d/.test(bodyNoText);
+      const looksMath = body.trim().length > 0 && body.length <= 160 && body.indexOf('\n') < 0 &&
+        (!hasCJK || strongMath);
       if (!looksMath) { out += ch; i++; continue; }
       maths.push({ body: body, block: false });
       out += '\u0001' + (maths.length - 1) + '\u0001';

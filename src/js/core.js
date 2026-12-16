@@ -148,6 +148,8 @@
     // 多题库 / 多场景预埋字段
     const bankId = String(src.bankId || (ctx && ctx.bankId) || '').trim();
     const groupId = String(src.groupId || src['材料'] || '').trim();
+    // 解析来源（批量 AI 补解析时写入，界面据此标注“仅供参考”）
+    const explanationSource = String(src.explanationSource || '').trim();
 
     if (!stem) errors.push('缺少题干');
 
@@ -188,6 +190,7 @@
       answer: answer,
       answerText: answerText,
       explanation: explanation,
+      explanationSource: explanationSource,
       difficulty: difficulty,
       score: score,
       tags: tags
@@ -656,6 +659,24 @@
     }
     return w;
   }
+
+  /**
+   * 从错题本里彻底移除一题（错题记录 + 复习排程），作答次数、正确次数等历史统计保留。
+   * 用于"这题我认了/题库里是废题"的情况，不动学习总量。
+   */
+  function forgetQuestion(state, qid) {
+    const s = ensureState(state);
+    delete s.wrong[qid];
+    const p = s.progress[qid];
+    if (p) {
+      p.due = '';
+      p.mastery = 0;
+      p.check = false;
+      delete p.reason;
+    }
+    return s;
+  }
+
 
   /** 逾期天数：今天到期返回 0，逾期返回正数，未到期返回负数 */
   function dueDiff(due, today) {
@@ -1326,7 +1347,7 @@
     parseCSV, csvToQuestions, parseBankText,
     pickQuestions, buildPaper, judge, sameSet,
     ensureState, migrateState, nextDue, applyAnswer, computeStats, masteryRate, mulberry32,
-    applySignal, setReason, markMastered, dueDiff, reviewQueue, chapterStats, pickSupplement, reasonStats,
+    applySignal, setReason, markMastered, forgetQuestion, dueDiff, reviewQueue, chapterStats, pickSupplement, reasonStats,
     AI_PROVIDERS, AI_PROVIDER_MAP, AI_MODES, AI_MODE_MAP, AI_SYSTEM_PROMPT,
     aiClip, questionToText, buildAiMessages, normalizeAiConfig, checkAiConfig,
     aiRequestBody, parseAiDelta, parseAiResponse, cleanAiText,

@@ -359,6 +359,7 @@
     mount: mount, setVisible: setVisible, open: open, close: close, toggle: toggle,
     refresh: refreshConfig,
     refreshUsage: refreshUsage,
+    ask: (mode, text) => send(mode, text || ''),
     render: render,
     isOpen: () => S.open,
     reset: () => { S.msgs = []; S.history = []; },

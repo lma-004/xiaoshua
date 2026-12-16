@@ -715,9 +715,10 @@
         verdict +
         (ansTxt ? '<div class="head">正确答案 <span class="tag tag-green">' + esc(ansTxt) + '</span></div>' : '') +
         (q.type === 'essay' ? '<div class="head">参考答案</div><div>' + mediaHtml(q.answerText) + '</div>' : '') +
-        (q.explanation ? '<div class="head" style="margin-top:10px">解析' +
+        (q.explanation ? '<div class="head" style="margin-top:10px">解析' + explainTag(q) +
           (q.optionsShuffled ? '<span class="muted small" style="font-weight:400;margin-left:8px">（选项已打乱，解析里的字母可能对不上，按文字看）</span>' : '') +
           '</div><div>' + mediaHtml(q.explanation) + '</div>' : '') +
+        (explainIsThin(q) ? explainAskRow() : '') +
         '</div>';
     }
 
@@ -757,6 +758,29 @@
   function mediaHtml(text) {
     if (window.Md) return Md.render(text);
     return esc(text);
+  }
+
+  /**
+   * 解析是不是"只有考点"：空、或去掉「考点：…」那行后不足 40 字。
+   * 和 tools/fill-explain.js 的判定保持一致。
+   */
+  function explainIsThin(q) {
+    const t = String((q && q.explanation) || '').trim();
+    if (!t) return true;
+    const rest = t.replace(/^\s*(考点|【考点】)\s*[:：]?[^\n]*\n?/g, '').trim();
+    return rest.length < 40;
+  }
+
+  /** 解析标题旁的来源标记 */
+  function explainTag(q) {
+    if (q.explanationSource === 'ai') return '<span class="tag tag-subject" style="margin-left:8px;font-weight:400">AI 解析 · 仅供参考</span>';
+    return '';
+  }
+
+  /** 解析太薄时给个抓手：直接让 AI 讲这道题 */
+  function explainAskRow() {
+    return '<div class="explain-ask"><span class="muted small">题库这题只标了考点，没写解析。</span>' +
+      '<button class="btn btn-sm" data-act="ai-explain">让 AI 讲透这道题</button></div>';
   }
 
   function stemHtml(q) {
@@ -1303,6 +1327,7 @@
         (mastered ? '<span class="tag tag-green">已掌握</span>' : '<span class="tag tag-amber">待攻克</span>') +
         '<button class="btn btn-sm" data-act="review-one" data-qid="' + q.id + '">重做</button>' +
         '<button class="btn btn-sm btn-ghost" data-act="toggle-mastered" data-qid="' + q.id + '">' + (mastered ? '取消标记' : '标为已掌握') + '</button>' +
+        '<button class="btn btn-sm btn-ghost" data-act="wrong-remove" data-qid="' + q.id + '" title="从错题本移除">移除</button>' +
       '</div>';
     }).join('');
 
@@ -1316,6 +1341,7 @@
           C.SUBJECTS.map(s => '<option value="' + esc(s.name) + '"' + (subj === s.name ? ' selected' : '') + '>' + esc(s.name) + '</option>').join('') +
         '</select>' +
         '<button class="btn btn-primary" data-act="redo-wrong">重做全部错题</button>' +
+        '<button class="btn btn-sm btn-ghost" data-act="wrong-clear" title="清空错题本">清空</button>' +
       '</div></div>' +
       filterChips +
       (list.length ? '<div class="list mt12">' + rows + '</div>' : '<div class="empty">这个错因下还没有题</div>') +
@@ -1733,7 +1759,8 @@
         '<span class="key">' + esc(o.key) + '</span><span>' + mediaHtml(o.text) + '</span></div>').join('') + '</div>' : '') +
       '<div class="explain"><div class="head">' + (q.type === 'essay' ? '参考答案' : '正确答案 ' + (q.answer || []).join('')) + '</div>' +
         (q.type === 'essay' ? '<div>' + mediaHtml(q.answerText) + '</div>' : '') +
-        (q.explanation ? '<div class="head" style="margin-top:10px">解析</div><div>' + mediaHtml(q.explanation) + '</div>' : '') + '</div>' +
+        (q.explanation ? '<div class="head" style="margin-top:10px">解析' + explainTag(q) + '</div><div>' + mediaHtml(q.explanation) + '</div>' : '') +
+        (explainIsThin(q) ? explainAskRow() : '') + '</div>' +
       '<div class="row small muted mt12" style="gap:16px">' +
         '<span>作答 ' + (p ? p.attempts + ' 次 / 答对 ' + p.correct + ' 次' : '未作答') + '</span>' +
         (w ? '<span>错 ' + w.wrongCount + ' 次</span>' : '') +
@@ -1745,8 +1772,9 @@
       body: body,
       buttons: [
         { label: fav ? '取消收藏' : '收藏', cls: 'btn', act: 'toggle-fav', value: qid },
+        w ? { label: '从错题本移除', cls: 'btn-ghost', act: 'wrong-remove', value: qid } : null,
         { label: '关闭', cls: 'btn-primary', act: 'close-modal' }
-      ]
+      ].filter(Boolean)
     });
   }
 
@@ -1863,6 +1891,32 @@
             render();
             if (document.querySelector('.modal')) viewQuestionModal(qid);
           }
+          break;
+        }
+        case 'wrong-remove': {
+          const qid = el.dataset.qid || el.dataset.value;
+          const q = app.qmap.get(qid);
+          if (!app.state.wrong[qid]) break;
+          const ok = await U.confirmBox('从错题本移除？',
+            '这题会从错题本和复习计划里消失（作答次数、正确次数这些历史统计保留）。' +
+            (q ? '「' + q.stem.slice(0, 26) + '…」' : ''), '移除');
+          if (!ok) break;
+          C.forgetQuestion(app.state, qid);
+          Store.saveState(app.state, true);
+          if (document.querySelector('.modal')) U.closeModal();
+          render();
+          U.toast('已移出错题本');
+          break;
+        }
+        case 'wrong-clear': {
+          const n = Object.keys(app.state.wrong).length;
+          const ok = await U.confirmBox('清空错题本？',
+            '共 ' + n + ' 题会从错题本和复习计划里移除；作答记录、正确率统计仍然保留，导出学习记录也不受影响。', '清空');
+          if (!ok) break;
+          Object.keys(app.state.wrong).forEach(qid => C.forgetQuestion(app.state, qid));
+          Store.saveState(app.state, true);
+          render();
+          U.toast('错题本已清空');
           break;
         }
         /* ---- 批次 1：复习闭环 ---- */
@@ -2134,6 +2188,12 @@
           const r = await Store.aiTest(cfg);
           if (r && r.ok) U.toast('连接成功 · ' + r.model + ' · ' + r.ms + 'ms');
           else U.toast('连接失败：' + ((r && (r.errors && r.errors.join('；')) || r.error) || '未知错误'));
+          break;
+        }
+        case 'ai-explain': {
+          if (!window.Ai) break;
+          Ai.open();
+          setTimeout(() => Ai.ask('detail', ''), 150);
           break;
         }
         case 'close-modal': U.closeModal(); break;
