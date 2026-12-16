@@ -19,7 +19,9 @@
     ctx: null,          // () => {question, picked, judged}
     onSettings: null,
     history: [],        // 最近几轮对话（只保留问答正文，用于追问）
-    msgs: []            // 界面上的气泡
+    msgs: [],           // 界面上的气泡
+    usage: null,        // 主进程的用量账本（今日 / 累计）
+    session: { calls: 0, prompt: 0, completion: 0, cost: 0, priced: true }  // 本次打开以来
   };
 
   function clip(t, n) {
@@ -42,7 +44,8 @@
       '<button class="ai-fab" id="aiFab" data-act="ai-open" title="AI 小助手（Ctrl+J）">AI</button>' +
       '<aside class="ai-drawer" id="aiDrawer" aria-hidden="true">' +
         '<div class="ai-head">' +
-          '<div class="grow"><div class="ai-title">AI 小助手</div><div class="ai-model" id="aiModel">加载中…</div></div>' +
+          '<div class="grow"><div class="ai-title">AI 小助手</div><div class="ai-model" id="aiModel">加载中…</div>' +
+            '<div class="ai-usage" id="aiUsage"></div></div>' +
           '<button class="btn btn-sm btn-ghost" data-act="ai-settings">设置</button>' +
           '<button class="btn btn-sm btn-ghost" data-act="ai-close" title="关闭（Esc）">✕</button>' +
         '</div>' +
@@ -67,6 +70,36 @@
     });
 
     refreshConfig().then(render);
+    refreshUsage();
+  }
+
+  /** 拉一次用量账本（主进程算好的今日/累计），失败就静默 */
+  async function refreshUsage() {
+    if (!Store.aiUsageGet) return;
+    try {
+      const r = await Store.aiUsageGet();
+      if (r && r.ok) { S.usage = r; renderUsage(); }
+    } catch (e) { /* 没有账本不影响提问 */ }
+  }
+
+  function renderUsage() {
+    const box = document.getElementById('aiUsage');
+    if (!box) return;
+    const u = S.usage;
+    const sess = S.session;
+    const bits = [];
+    if (sess.calls) {
+      bits.push('本次 ' + sess.calls + ' 问 · ' + C.fmtTokens(sess.prompt + sess.completion) + ' tokens' +
+        (sess.priced ? ' · ' + C.fmtCost(sess.cost) : ''));
+    }
+    if (u && u.day && u.day.calls) {
+      bits.push('今日 ' + (u.day.cost > 0 || u.day.unknownCost < u.day.calls ? C.fmtCost(u.day.cost) : '单价未收录') +
+        ' / ' + u.day.calls + ' 次');
+    }
+    box.textContent = bits.join('　·　');
+    box.title = u ? '今天 ' + (u.day.calls || 0) + ' 次，输入 ' + (u.day.prompt || 0) + '、输出 ' + (u.day.completion || 0) +
+      ' tokens；累计 ' + (u.total.calls || 0) + ' 次，' + C.fmtCost(u.total.cost || 0) +
+      '（按官网单价估算，仅供对账，以供应商账单为准）' : '';
   }
 
   async function refreshConfig() {
@@ -119,7 +152,7 @@
     d.setAttribute('aria-hidden', 'false');
     const fab = document.getElementById('aiFab');
     if (fab) fab.classList.remove('show');
-    if (!S.msgs.length) { refreshConfig().then(render); }
+    if (!S.msgs.length) { refreshConfig().then(render); refreshUsage(); }
     render();
     const input = document.getElementById('aiInput');
     if (input) setTimeout(() => input.focus(), 60);
@@ -209,10 +242,37 @@
     }
     const sendBtn = document.getElementById('aiSend');
     if (sendBtn) { sendBtn.disabled = S.busy; sendBtn.textContent = S.busy ? '思考中…' : '发送'; }
+    renderUsage();
     body.scrollTop = body.scrollHeight;
   }
 
   /* ---------------- 发送 ---------------- */
+
+  /**
+   * 把这次调用的 token 和钱记进"本次会话"，返回能接在耗时后面的那截文字。
+   * 主进程已经算好 r.tokens / r.cost（它同时也写进了用量账本），这里只做展示。
+   */
+  function addUsage(r) {
+    const res = r || {};
+    let tokens = res.tokens || null;
+    let cost = res.cost == null ? null : res.cost;
+    if (!tokens && res.usage) {
+      const c = C.aiCost(S.cfg, res.usage);
+      tokens = c.tokens;
+      cost = c.cost;
+    }
+    if (!tokens || (!tokens.prompt && !tokens.completion)) return '';
+    const s = S.session;
+    s.calls += 1;
+    s.prompt += tokens.prompt || 0;
+    s.completion += tokens.completion || 0;
+    if (cost == null) s.priced = false; else s.cost = Math.round((s.cost + cost) * 1e6) / 1e6;
+    let line = ' · 输入 ' + C.fmtTokens(tokens.prompt) +
+      (tokens.cacheHit ? '（缓存命中 ' + C.fmtTokens(tokens.cacheHit) + '）' : '') +
+      ' / 输出 ' + C.fmtTokens(tokens.completion) + ' tokens';
+    if (cost != null) line += ' · ≈' + C.fmtCost(cost);
+    return line;
+  }
 
   async function send(mode, text) {
     if (S.busy) return;
@@ -269,12 +329,14 @@
       } else {
         const finalText = (r.text && r.text.trim()) ? r.text : pending.text;
         const sec = ((Date.now() - t0) / 1000).toFixed(1);
+        const costLine = addUsage(r);
         S.msgs.push({
           role: 'assistant', text: finalText,
-          meta: (S.cfg && S.cfg.model ? S.cfg.model + ' · ' : '') + sec + ' 秒' + (r.truncated ? ' · 被超时截断' : '')
+          meta: (S.cfg && S.cfg.model ? S.cfg.model + ' · ' : '') + sec + ' 秒' + costLine + (r.truncated ? ' · 被超时截断' : '')
         });
         S.history.push({ role: 'user', content: built[1].content });
         S.history.push({ role: 'assistant', content: finalText });
+        refreshUsage();
       }
     } catch (e) {
       S.busy = false;
@@ -287,8 +349,7 @@
     render();
   }
 
-  /** 流式增量很密：合并成 60ms 一次重绘，避免每个字都重排 */
-  let renderTimer = null;
+  /** 流式增量很密：合并成 60ms 一次重绘，避免每个字都重排 */  let renderTimer = null;
   function scheduleRender() {
     if (renderTimer) return;
     renderTimer = setTimeout(() => { renderTimer = null; render(); }, 60);
@@ -297,6 +358,7 @@
   window.Ai = {
     mount: mount, setVisible: setVisible, open: open, close: close, toggle: toggle,
     refresh: refreshConfig,
+    refreshUsage: refreshUsage,
     render: render,
     isOpen: () => S.open,
     reset: () => { S.msgs = []; S.history = []; },

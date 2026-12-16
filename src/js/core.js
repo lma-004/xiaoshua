@@ -964,7 +964,7 @@
     '3. 纠错要具体：如果学生的选择是错的，指出他在哪一步、用了哪个错误前提，而不是笼统说"概念不清"。',
     '4. 篇幅克制：默认 200 字以内；学生要求"讲细一点"时才展开，可用小标题和列表。',
     '5. 只谈本题相关的知识；不确定的内容明说"这题解析没写清，需要查教材"，不要编造教材页码或数据。',
-    '6. 用 Markdown 输出，公式用 $...$ 或代码块，不要输出 HTML。'
+    '6. 用 Markdown 输出，不要输出 HTML。公式用 $...$ 包住（行内）或 $$...$$（独占一行），分数写 \\frac{a}{b}、上下标写 ^{} 与 _{}；不要用 \\begin{cases}、\\begin{matrix} 这类环境，分段讨论写成列表。表格用标准 | … | 加分隔行。'
   ].join('\n');
 
   function aiClip(text, n) {
@@ -1038,6 +1038,9 @@
       key: String(c.key || '').trim(),
       temperature: c.temperature == null ? 0.3 : Number(c.temperature),
       timeoutMs: c.timeoutMs == null ? 60000 : Number(c.timeoutMs),
+      // 自定义单价（元/百万 tokens）：null = 用内置官方价
+      priceIn: (c.priceIn == null || c.priceIn === '') ? null : Number(c.priceIn),
+      priceOut: (c.priceOut == null || c.priceOut === '') ? null : Number(c.priceOut),
       updatedAt: c.updatedAt || ''
     };
   }
@@ -1061,12 +1064,15 @@
   function aiRequestBody(cfg, messages, opts) {
     const c = normalizeAiConfig(cfg);
     const o = opts || {};
-    return {
+    const body = {
       model: c.model,
       messages: messages || [],
       temperature: Number.isFinite(c.temperature) ? c.temperature : 0.3,
       stream: !!o.stream
     };
+    // 流式默认不带 usage，得显式要；DeepSeek/智谱/通义都认这个开关，不认的会忽略
+    if (body.stream) body.stream_options = { include_usage: true };
+    return body;
   }
 
   /** 解析 SSE 单条增量：{text, reasoning, done}；兼容 reasoning_content（deepseek-reasoner） */
@@ -1105,6 +1111,93 @@
     t = t.replace(/^```(?:markdown|md|text)?\s*/i, '').replace(/```\s*$/, '');
     t = t.replace(/^(好的|当然|没问题)[，,。!！]\s*/,'');
     return t.trim();
+  }
+
+  /* ---------------- AI 计价（元 / 百万 tokens，按官网公开价） ---------------- */
+
+  /**
+   * 单价表：单位是「元 / 百万 tokens」。
+   * 只收录能确认的官方价，其它一律返回 null，界面就只显示 token 不猜钱。
+   * 用户也可以在设置里自己填单价覆盖。
+   */
+  const AI_PRICE_TABLE = {
+    deepseek: {
+      default: { input: 2, cached: 0.2, output: 3, note: 'DeepSeek 官网价：输入 0.2（缓存命中）/ 2（未命中）、输出 3 元每百万 tokens' }
+    },
+    zhipu: {
+      models: {
+        'glm-4-flash': { input: 0, cached: 0, output: 0, note: 'GLM-4-Flash 官方免费' }
+      }
+    },
+    ollama: {
+      default: { input: 0, cached: 0, output: 0, note: '本地运行，不产生费用' }
+    }
+  };
+
+  /** 取当前配置对应的单价；返回 null 表示没收录 */
+  function aiPrice(cfg) {
+    const c = normalizeAiConfig(cfg);
+    // 用户自定义单价优先（填了 0 也算填了）
+    if (c.priceIn != null || c.priceOut != null) {
+      const pin = c.priceIn == null ? 0 : Number(c.priceIn);
+      const pout = c.priceOut == null ? 0 : Number(c.priceOut);
+      return { input: pin, cached: pin, output: pout, note: '自定义单价', custom: true, currency: 'CNY' };
+    }
+    const row = AI_PRICE_TABLE[c.provider];
+    if (!row) return null;
+    const hit = (row.models && row.models[c.model]) || row.default || null;
+    if (!hit) return null;
+    return Object.assign({ custom: false, currency: 'CNY', model: c.model }, hit);
+  }
+
+  /**
+   * 按 usage 算钱。DeepSeek 会返回 prompt_cache_hit_tokens / prompt_cache_miss_tokens，
+   * 命中部分便宜一个数量级，所以分开算；没有这两个字段就按全部未命中算。
+   */
+  function aiCost(cfg, usage) {
+    const u = usage || {};
+    const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
+    const prompt = num(u.prompt_tokens);
+    const completion = num(u.completion_tokens);
+    let hit = 0;
+    if (u.prompt_cache_hit_tokens != null) hit = num(u.prompt_cache_hit_tokens);
+    else if (u.prompt_cache_miss_tokens != null) hit = Math.max(0, prompt - num(u.prompt_cache_miss_tokens));
+    else if (u.cached_tokens != null) hit = num(u.cached_tokens);
+    hit = Math.min(hit, prompt);
+    const miss = Math.max(0, prompt - hit);
+    const tokens = {
+      prompt: prompt,
+      completion: completion,
+      total: num(u.total_tokens) || (prompt + completion),
+      cacheHit: hit,
+      cacheMiss: miss
+    };
+    const price = aiPrice(cfg);
+    if (!price) return { tokens: tokens, cost: null, priced: false, currency: 'CNY', price: null };
+    const cost = (hit * price.cached + miss * price.input + completion * price.output) / 1e6;
+    return {
+      tokens: tokens, cost: Math.round(cost * 1e6) / 1e6, priced: true,
+      currency: price.currency || 'CNY', price: price
+    };
+  }
+
+  /** 1200 → 1.2k；不用科学计数法，读着顺 */
+  function fmtTokens(n) {
+    const v = Number(n) || 0;
+    if (v < 1000) return String(v);
+    if (v < 100000) return (v / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+    return Math.round(v / 1000) + 'k';
+  }
+
+  /** 金额：太小就别显示成一堆 0，直接说不到一分 */
+  function fmtCost(c) {
+    if (c == null) return '';
+    const v = Number(c);
+    if (!Number.isFinite(v)) return '';
+    if (v === 0) return '免费';
+    if (v < 0.0001) return '<¥0.0001';
+    if (v < 1) return '¥' + v.toFixed(4);
+    return '¥' + v.toFixed(2);
   }
 
   /* ---------------- 批次 3：洗牌 / 模考分析 ---------------- */
@@ -1237,6 +1330,7 @@
     AI_PROVIDERS, AI_PROVIDER_MAP, AI_MODES, AI_MODE_MAP, AI_SYSTEM_PROMPT,
     aiClip, questionToText, buildAiMessages, normalizeAiConfig, checkAiConfig,
     aiRequestBody, parseAiDelta, parseAiResponse, cleanAiText,
+    AI_PRICE_TABLE, aiPrice, aiCost, fmtTokens, fmtCost,
     TARGET_SCORE_DEFAULT, SLOW_FACTOR, SLOW_MIN_SEC, SLOW_MAX_SEC, isAmbiguous, shuffleOptions, examAnalysis
   };
 });

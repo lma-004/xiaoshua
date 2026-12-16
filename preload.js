@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('api', {
   aiTest: (cfg) => ipcRenderer.invoke('ai:test', cfg),
   aiChat: (payload) => ipcRenderer.invoke('ai:chat', payload),
   aiStream: (payload) => ipcRenderer.invoke('ai:stream', payload),
+  aiUsageGet: () => ipcRenderer.invoke('ai:usage:get'),
+  aiUsageReset: () => ipcRenderer.invoke('ai:usage:reset'),
   onAiStream: (cb) => {
     const handler = (e, data) => { try { cb(data); } catch (err) { /* 渲染层出错不影响主进程 */ } };
     ipcRenderer.on('ai:stream', handler);

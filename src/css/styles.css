@@ -411,9 +411,10 @@ h3.md-h { font-size: 15px; }
 .q-stem p, .explain p, .opt p { margin: 6px 0; line-height: 1.75; }
 .q-stem p:first-child, .explain p:first-child { margin-top: 0; }
 .q-stem h3.md-h, .q-stem h4.md-h, .q-stem h5.md-h { margin: 10px 0 4px; }
-.md-table { border-collapse: collapse; margin: 8px 0; font-size: 12.5px; background: var(--surface); }
+.md-table-wrap { margin: 8px 0; max-width: 100%; overflow-x: auto; }
+.md-table { border-collapse: collapse; margin: 0; font-size: 12.5px; background: var(--surface); }
 .md-table th, .md-table td { border: 1px solid var(--line); padding: 5px 9px; text-align: center; }
-.md-table th { background: var(--surface-2); font-weight: 600; }
+.md-table th { background: var(--surface-2); font-weight: 600; white-space: nowrap; }
 .md-pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
   overflow: auto; font-size: 12.5px; line-height: 1.6; margin: 8px 0; }
 .md-pre code { font-family: ui-monospace, Consolas, monospace; white-space: pre; }
@@ -424,6 +425,25 @@ h3.md-h { font-size: 15px; }
 .md-quote { margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--brand, var(--accent));
   background: var(--surface-2); color: var(--text-2); font-size: 12.5px; }
 .md-hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
+
+/* 数学公式：分数用上下结构，符号走 Unicode，不上外部字体 */
+.md-math { font-family: "Cambria Math", "Times New Roman", var(--font-num, serif); font-size: 1.02em; }
+.md-math-block {
+  margin: 10px 0; padding: 8px 12px; background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: 8px; text-align: center; overflow-x: auto;
+  font-family: "Cambria Math", "Times New Roman", var(--font-num, serif); font-size: 1.05em; line-height: 1.9;
+}
+.md-math sup, .md-math-block sup { font-size: .72em; vertical-align: super; }
+.md-math sub, .md-math-block sub { font-size: .72em; vertical-align: sub; }
+.md-frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: -.55em; margin: 0 2px; }
+.md-frac .md-num { border-bottom: 1px solid currentColor; padding: 0 3px 1px; line-height: 1.25; }
+.md-frac .md-den { padding: 1px 3px 0; line-height: 1.25; }
+.md-overline { text-decoration: overline; }
+.md-sqrt .md-overline { text-decoration: overline; margin-left: -1px; }
+.md-vec { position: relative; }
+.md-vec::after { content: '→'; position: absolute; left: 50%; top: -.85em; transform: translateX(-50%); font-size: .8em; }
+.md-link { color: var(--muted); word-break: break-all; }
+.md-code { background: var(--surface-3); border-radius: 4px; padding: 1px 4px; font-family: ui-monospace, Consolas, monospace; font-size: .92em; }
 
 /* ===== 批次 2：AI 小助手抽屉 ===== */
 .ai-fab {
@@ -437,7 +457,7 @@ h3.md-h { font-size: 15px; }
 .ai-fab:hover { transform: translateY(-2px); box-shadow: 0 12px 26px rgba(47, 111, 237, .45); }
 
 .ai-drawer {
-  position: fixed; top: 0; right: 0; bottom: 0; width: 420px; max-width: 92vw; z-index: 70;
+  position: fixed; top: 0; right: 0; bottom: 0; width: 460px; max-width: 92vw; z-index: 70;
   display: flex; flex-direction: column; background: var(--surface);
   border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgba(16, 24, 40, .12);
   transform: translateX(102%); transition: transform .22s ease; visibility: hidden;
@@ -447,6 +467,16 @@ h3.md-h { font-size: 15px; }
 .ai-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
 .ai-title { font-size: 14px; font-weight: 700; }
 .ai-model { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.ai-usage { font-size: 11px; color: var(--muted); margin-top: 3px; font-variant-numeric: tabular-nums; min-height: 0; }
+.ai-usage:empty { display: none; }
+
+/* 设置页：AI 用量与花费 */
+.ai-usage-box { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.usage-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; }
+.usage-cell { background: var(--surface-2, var(--bg)); border: 1px solid var(--line); border-radius: var(--radius, 8px); padding: 10px 12px; }
+.usage-label { font-size: 12px; color: var(--muted); }
+.usage-main { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
+.usage-sub { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 .ai-context { padding: 8px 14px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 6px;
   flex-wrap: wrap; background: var(--surface-2, var(--bg)); font-size: 12px; }

@@ -24,6 +24,7 @@ let STATE = null;      // 主进程持有的权威状态
 let SEQ = 0;           // 事件序号
 let EVENTS_SINCE_SNAPSHOT = 0;
 let AI_FILE = '';      // AI 配置（含 Key），与学习数据分开放，导出学习记录不会带出 Key
+let USAGE_FILE = '';   // AI 用量账本
 
 /* ---------------- 目录初始化 ---------------- */
 
@@ -43,6 +44,7 @@ function initDirs() {
   SNAPSHOT_FILE = path.join(userData, 'snapshot.json');    // v2 快照
   EVENTS_FILE = path.join(userData, 'events.jsonl');       // v2 作答事件日志
   AI_FILE = path.join(userData, 'ai.json');                // AI 配置（BYOK，含 Key，不进学习数据）
+  USAGE_FILE = path.join(userData, 'ai-usage.json');       // AI 用量账本（只有 token 和钱，没有对话内容）
   MARKER = path.join(userData, '.initialized');
   BANK_URL_PREFIX = pathToFileURL(BANK_DIR).href;
   if (!fs.existsSync(BANK_DIR)) fs.mkdirSync(BANK_DIR, { recursive: true });
@@ -426,6 +428,11 @@ function registerIpc() {
     if (!messages.length) return { ok: false, error: '没有要问的内容' };
     // 每次请求都从磁盘读配置，设置页改完立刻生效，不用重启
     const r = await aiPost(check.config, Core.aiRequestBody(check.config, messages), check.config.timeoutMs);
+    if (r.ok) {
+      const rec = recordAiUsage(check.config, r.usage);
+      r.cost = rec.ok ? rec.cost : null;
+      r.tokens = rec.ok ? rec.tokens : null;
+    }
     return Object.assign({ model: check.config.model }, r);
   });
 
@@ -441,7 +448,21 @@ function registerIpc() {
     const r = await aiStreamPost(check.config, body, {
       sender: e.sender, id: String(p.id || ''), timeoutMs: check.config.timeoutMs
     });
+    if (r.ok) {
+      const rec = recordAiUsage(check.config, r.usage);
+      r.cost = rec.ok ? rec.cost : null;
+      r.tokens = rec.ok ? rec.tokens : null;
+    }
     return Object.assign({ model: check.config.model }, r);
+  });
+
+  ipcMain.handle('ai:usage:get', () => aiUsageReport());
+
+  ipcMain.handle('ai:usage:reset', () => {
+    try {
+      if (fs.existsSync(USAGE_FILE)) fs.unlinkSync(USAGE_FILE);
+      return { ok: true };
+    } catch (e) { return { ok: false, error: e.message }; }
   });
 
   ipcMain.handle('shell:open', async (e, url) => {
@@ -514,8 +535,75 @@ function saveAiConfig(incoming) {
   }
 }
 
-function aiErrorMessage(status, detail) {
-  const d = String(detail || '').slice(0, 200);
+/* ---- AI 用量账本：按天累计调用次数 / token / 估算花费，只存数字不存对话 ---- */
+
+function readUsage() {
+  const raw = readJsonSafe(USAGE_FILE) || {};
+  return {
+    version: 1,
+    days: (raw.days && typeof raw.days === 'object') ? raw.days : {},
+    total: raw.total || null,
+    byModel: (raw.byModel && typeof raw.byModel === 'object') ? raw.byModel : {}
+  };
+}
+
+function emptyBucket() {
+  return { calls: 0, prompt: 0, completion: 0, cacheHit: 0, total: 0, cost: 0, unknownCost: 0 };
+}
+
+function addToBucket(bucket, rec) {
+  const b = bucket || emptyBucket();
+  b.calls += 1;
+  b.prompt += rec.tokens.prompt || 0;
+  b.completion += rec.tokens.completion || 0;
+  b.cacheHit += rec.tokens.cacheHit || 0;
+  b.total += rec.tokens.total || 0;
+  if (rec.cost == null) b.unknownCost += 1;
+  else b.cost = Math.round((b.cost + rec.cost) * 1e6) / 1e6;
+  return b;
+}
+
+/** 记录一次成功调用。usage 为空（某些网关不返）时只记次数 */
+function recordAiUsage(cfg, usage) {
+  try {
+    const ledger = readUsage();
+    const cost = Core.aiCost(cfg, usage || {});
+    const rec = { tokens: cost.tokens, cost: cost.cost, provider: cfg.provider, model: cfg.model };
+    const day = new Date().toISOString().slice(0, 10);
+    ledger.days[day] = addToBucket(ledger.days[day], rec);
+    ledger.total = addToBucket(ledger.total, rec);
+    const key = cfg.provider + '/' + cfg.model;
+    ledger.byModel[key] = addToBucket(ledger.byModel[key], rec);
+    // 只留最近 120 天，避免文件无限长
+    const keep = Object.keys(ledger.days).sort().slice(-120);
+    const days = {};
+    keep.forEach(k => { days[k] = ledger.days[k]; });
+    ledger.days = days;
+    fs.writeFileSync(USAGE_FILE, JSON.stringify(ledger, null, 2), 'utf8');
+    return { ok: true, cost: cost.cost, tokens: cost.tokens };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+function aiUsageReport() {
+  const ledger = readUsage();
+  const today = new Date().toISOString().slice(0, 10);
+  const saved = readJsonSafe(AI_FILE) || {};
+  const cfg = Core.normalizeAiConfig(saved);
+  return {
+    ok: true,
+    today: today,
+    day: ledger.days[today] || emptyBucket(),
+    total: ledger.total || emptyBucket(),
+    byModel: ledger.byModel,
+    recent: Object.keys(ledger.days).sort().slice(-14).map(d => Object.assign({ date: d }, ledger.days[d])),
+    price: Core.aiPrice(cfg),
+    file: USAGE_FILE
+  };
+}
+
+function aiErrorMessage(status, detail) {  const d = String(detail || '').slice(0, 200);
   if (status === 401 || status === 403) return 'Key 不对或没有该模型的权限（HTTP ' + status + '）' + (d ? '：' + d : '');
   if (status === 402) return '账户余额不足（HTTP 402），去供应商后台充值，或换个免费模型';
   if (status === 400) return '请求被拒（HTTP 400），多半是模型名写错或这题太长' + (d ? '：' + d : '');
@@ -723,6 +811,16 @@ function createWindow() {
     }
   });
   win.loadFile(path.join(__dirname, 'src', 'index.html'));
+  // Chromium 会按 origin 记住窗口缩放（调试脚本缩过就会一直很小），每次启动强制回 100%
+  const resetZoom = () => {
+    try {
+      win.webContents.setZoomLevel(0);
+      win.webContents.setZoomFactor(1);
+    } catch (e) { /* 窗口可能已经关了 */ }
+  };
+  win.webContents.on('did-finish-load', resetZoom);
+  win.webContents.on('dom-ready', resetZoom);
+  resetZoom();
   // 外链一律用系统浏览器打开
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);

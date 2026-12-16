@@ -47,6 +47,7 @@
       app.state = await Store.loadState();
       await reloadBank();
       await loadAiConfig();
+      await loadAiUsage();
     } catch (e) {
       app.bootError = e.message;
       app.state = C.ensureState({});
@@ -65,6 +66,17 @@
       app.ai = { config: (r && r.config) || null, hasKey: !!(r && r.hasKey) };
     } catch (e) {
       app.ai = { config: null, hasKey: false };
+    }
+  }
+
+  /** AI 用量账本（今日 / 累计的 token 与花费） */
+  async function loadAiUsage() {
+    if (!Store.aiUsageGet) { app.aiUsage = null; return; }
+    try {
+      const r = await Store.aiUsageGet();
+      app.aiUsage = (r && r.ok) ? r : null;
+    } catch (e) {
+      app.aiUsage = null;
     }
   }
 
@@ -1602,10 +1614,51 @@
     return C.AI_PROVIDER_MAP[id] || C.AI_PROVIDER_MAP.zhipu;
   }
 
+  /** 用量块里的一行数字 */
+  function usageCells(label, b, priced) {
+    const x = b || { calls: 0, prompt: 0, completion: 0, total: 0, cost: 0, unknownCost: 0 };
+    const money = priced === false && x.unknownCost ? '单价未收录' : C.fmtCost(x.cost || 0);
+    return '<div class="usage-cell"><div class="usage-label">' + esc(label) + '</div>' +
+      '<div class="usage-main">' + esc(money) + '</div>' +
+      '<div class="usage-sub">' + x.calls + ' 次 · 输入 ' + C.fmtTokens(x.prompt) + ' / 输出 ' + C.fmtTokens(x.completion) + ' tokens' +
+      (x.cacheHit ? '（缓存命中 ' + C.fmtTokens(x.cacheHit) + '）' : '') + '</div></div>';
+  }
+
   function aiCard() {
     const cfg = app.ai.config || C.normalizeAiConfig({ provider: 'zhipu' });
     const preset = aiPreset(cfg.provider);
     const hasKey = app.ai.hasKey;
+    const u = app.aiUsage;
+    const price = u && u.price ? u.price : C.aiPrice(cfg);
+    const priceLine = price
+      ? (price.note || '（自定义单价）') + '，单位：元 / 百万 tokens'
+      : '这家（' + (preset.name || cfg.provider) + '）暂未收录官方单价，只统计 token；想算钱就在下面填单价。';
+    const usageHtml =
+      '<div class="ai-usage-box">' +
+        '<div class="row" style="gap:8px;align-items:baseline">' +
+          '<b>用量与花费</b><span class="hint grow">按公开单价估算，仅供参考对账，以供应商账单为准</span>' +
+          '<button class="btn btn-sm btn-ghost" data-act="ai-usage-refresh">刷新</button>' +
+        '</div>' +
+        '<div class="usage-grid">' +
+          usageCells('今天', u && u.day, !!price) +
+          usageCells('累计', u && u.total, !!price) +
+        '</div>' +
+        '<div class="hint">' + esc(priceLine) + '</div>' +
+        (u && u.total && u.total.calls ? '' :
+          '<div class="hint">还没有调用记录：问一次 AI 后这里就会累加（每问一次，输入 token 会包含题干和解析，所以比你想的多）。</div>') +
+        '<div class="grid grid-2 mt8">' +
+          '<div class="field"><label>自定义输入单价（元/百万 tokens）</label>' +
+            '<input class="input" id="aiPriceIn" type="number" min="0" step="0.01" value="' +
+              (cfg.priceIn == null ? '' : cfg.priceIn) + '" placeholder="' + (price ? price.input : '例如 2') + '" /></div>' +
+          '<div class="field"><label>自定义输出单价（元/百万 tokens）</label>' +
+            '<input class="input" id="aiPriceOut" type="number" min="0" step="0.01" value="' +
+              (cfg.priceOut == null ? '' : cfg.priceOut) + '" placeholder="' + (price ? price.output : '例如 3') + '" /></div>' +
+        '</div>' +
+        '<div class="row" style="gap:10px">' +
+          '<button class="btn btn-sm" data-act="ai-usage-reset">清空用量统计</button>' +
+          '<span class="hint grow">清空只删本机的 <span class="mono">ai-usage.json</span>，不影响对话和学习记录。</span>' +
+        '</div>' +
+      '</div>';
     return '<div class="card mt16"><div class="card-title">AI 小助手（BYOK）</div>' +
       '<div class="card-desc">软件本身不带任何 Key，用你自己的（BYOK）。推荐 DeepSeek（便宜、答得稳），也有智谱 GLM-4-Flash、通义 qwen-flash 这类免费额度；回答是流式的，边算边出字。' +
         'Key 只写在本机 <span class="mono">ai.json</span>，不会出现在导出的学习记录里。</div>' +
@@ -1629,7 +1682,7 @@
         '<button class="btn btn-primary" data-act="ai-save">保存 AI 设置</button>' +
         (preset.keyUrl ? '<button class="btn btn-sm btn-ghost" data-act="ai-key-page">去 ' + esc(preset.name) + ' 拿 Key</button>' : '') +
         '<span class="hint grow" id="aiNote">' + esc(preset.note || '') + '</span>' +
-      '</div>' +
+      '</div>' + usageHtml +
     '</div>';
   }
 
@@ -1651,11 +1704,14 @@
   function readAiForm() {
     const g = id => { const el = document.getElementById(id); return el ? el.value : ''; };
     const provider = g('aiProvider') || (app.ai.config && app.ai.config.provider) || 'zhipu';
+    const num = id => { const v = g(id).trim(); return v === '' ? null : Number(v); };
     return {
       provider: provider,
       baseUrl: g('aiBaseUrl').trim(),
       model: g('aiModelInput').trim(),
-      key: g('aiKey').trim()
+      key: g('aiKey').trim(),
+      priceIn: num('aiPriceIn'),
+      priceOut: num('aiPriceOut')
     };
   }
 
@@ -1712,6 +1768,7 @@
           }
           if (target === 'practice' && app.practice && app.practice.finished) app.practice = null;
           if (app.practice) { flushQTime(); stopPracticeClock(); }
+          if (target === 'settings') await loadAiUsage();   // 进设置页先刷新用量，别拿开机时的旧数字
           go(target);
           break;
         }
@@ -2049,8 +2106,25 @@
             break;
           }
           await loadAiConfig();
+          await loadAiUsage();
           if (window.Ai) Ai.refresh();
           U.toast('AI 设置已保存');
+          render();
+          break;
+        }
+        case 'ai-usage-refresh': {
+          await loadAiUsage();
+          render();
+          U.toast('已刷新用量');
+          break;
+        }
+        case 'ai-usage-reset': {
+          const ok = await U.confirmBox('清空用量统计', '只删本机的 token 与金额记录，不影响对话和学习记录。', '清空');
+          if (!ok) break;
+          await Store.aiUsageReset();
+          await loadAiUsage();
+          if (window.Ai) { Ai.state.session = { calls: 0, prompt: 0, completion: 0, cost: 0, priced: true }; Ai.refreshUsage && Ai.refreshUsage(); }
+          U.toast('用量已清空');
           render();
           break;
         }

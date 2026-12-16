@@ -64,6 +64,9 @@
     aiChat: (payload) => api.aiChat(payload),
     /** 流式：主进程边算边推，onDelta 收增量；返回整段结果 */
     aiStream: (payload) => api.aiStream(payload),
+    /** 用量账本：今天 / 累计的 token 与花费 */
+    aiUsageGet: () => api.aiUsageGet(),
+    aiUsageReset: () => api.aiUsageReset(),
     onAiStream: (cb) => api.onAiStream(cb),
     openExternal: (url) => api.openExternal(url),
     available: !!api
