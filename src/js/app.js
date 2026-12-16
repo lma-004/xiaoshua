@@ -703,7 +703,9 @@
         verdict +
         (ansTxt ? '<div class="head">正确答案 <span class="tag tag-green">' + esc(ansTxt) + '</span></div>' : '') +
         (q.type === 'essay' ? '<div class="head">参考答案</div><div>' + mediaHtml(q.answerText) + '</div>' : '') +
-        (q.explanation ? '<div class="head" style="margin-top:10px">解析</div><div>' + mediaHtml(q.explanation) + '</div>' : '') +
+        (q.explanation ? '<div class="head" style="margin-top:10px">解析' +
+          (q.optionsShuffled ? '<span class="muted small" style="font-weight:400;margin-left:8px">（选项已打乱，解析里的字母可能对不上，按文字看）</span>' : '') +
+          '</div><div>' + mediaHtml(q.explanation) + '</div>' : '') +
         '</div>';
     }
 
@@ -1605,14 +1607,17 @@
     const preset = aiPreset(cfg.provider);
     const hasKey = app.ai.hasKey;
     return '<div class="card mt16"><div class="card-title">AI 小助手（BYOK）</div>' +
-      '<div class="card-desc">软件本身不带任何 Key，用你自己的。智谱 GLM-4-Flash、通义 qwen-flash 注册就有免费额度，问解析够用。' +
+      '<div class="card-desc">软件本身不带任何 Key，用你自己的（BYOK）。推荐 DeepSeek（便宜、答得稳），也有智谱 GLM-4-Flash、通义 qwen-flash 这类免费额度；回答是流式的，边算边出字。' +
         'Key 只写在本机 <span class="mono">ai.json</span>，不会出现在导出的学习记录里。</div>' +
       '<div class="grid grid-2">' +
         '<div class="field"><label>模型供应商</label><select class="input" id="aiProvider" data-act="ai-provider">' +
           C.AI_PROVIDERS.map(p => '<option value="' + p.id + '"' + (p.id === cfg.provider ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('') +
         '</select></div>' +
         '<div class="field"><label>模型名</label>' +
-          '<input class="input" id="aiModelInput" value="' + esc(cfg.model || '') + '" placeholder="' + esc(preset.model || '') + '" /></div>' +
+          '<input class="input" id="aiModelInput" list="aiModelList" value="' + esc(cfg.model || '') + '" placeholder="' + esc(preset.model || '') + '" />' +
+          '<datalist id="aiModelList">' + (preset.models || []).map(m => '<option value="' + esc(m) + '"></option>').join('') + '</datalist>' +
+          (preset.models && preset.models.length > 1 ? '<div class="hint">下拉可选：' + esc(preset.models.join(' / ')) + '</div>' : '') +
+        '</div>' +
         '<div class="field"><label>Base URL</label>' +
           '<input class="input" id="aiBaseUrl" value="' + esc(cfg.baseUrl || '') + '" placeholder="' + esc(preset.baseUrl || '') + '" /></div>' +
         '<div class="field"><label>API Key</label>' +
@@ -1634,6 +1639,8 @@
     const setIf = (eid, v) => { const n = document.getElementById(eid); if (n && v) n.value = v; };
     setIf('aiBaseUrl', p.baseUrl);
     setIf('aiModelInput', p.model);
+    const list = document.getElementById('aiModelList');
+    if (list) list.innerHTML = (p.models || []).map(m => '<option value="' + esc(m) + '"></option>').join('');
     const note = document.getElementById('aiNote');
     if (note) note.textContent = p.note || '';
     const keyEl = document.getElementById('aiKey');

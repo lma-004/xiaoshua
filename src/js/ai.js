@@ -177,7 +177,7 @@
     if (!body) return;
     if (!S.cfg) {
       body.innerHTML = '<div class="ai-empty"><b>先填一个模型</b>' +
-        '<div class="muted small" style="margin:6px 0 12px">软件本身不带 Key，你自己填（BYOK）。智谱 GLM-4-Flash、通义 qwen-flash 都有免费额度，够日常问解析。</div>' +
+        '<div class="muted small" style="margin:6px 0 12px">软件本身不带 Key，你自己填（BYOK）。推荐 DeepSeek（便宜、答得稳），也有智谱 GLM-4-Flash、通义 qwen-flash 这类免费额度。</div>' +
         '<button class="btn btn-primary btn-sm" data-act="ai-settings">去设置里填</button></div>';
     } else if (!S.msgs.length) {
       body.innerHTML = '<div class="ai-empty"><b>问我这道题</b>' +
@@ -187,12 +187,17 @@
         if (m.role === 'user') {
           return '<div class="ai-msg user"><div class="ai-bubble">' + esc(m.display || m.text) + '</div></div>';
         }
-        if (m.pending) return '<div class="ai-msg bot"><div class="ai-bubble typing"><i></i><i></i><i></i></div></div>';
+        if (m.pending || (m.streaming && !m.text)) {
+          const tip = m.thinking ? '正在思考（reasoner 会先想再答）' : '思考中';
+          return '<div class="ai-msg bot"><div class="ai-bubble typing" title="' + esc(tip) + '"><i></i><i></i><i></i></div></div>';
+        }
         if (m.error) {
           return '<div class="ai-msg bot"><div class="ai-bubble err">' + esc(m.text) + '</div>' +
             '<button class="btn btn-sm btn-ghost mt8" data-act="ai-retry">重试</button></div>';
         }
-        return '<div class="ai-msg bot"><div class="ai-bubble md">' + (window.Md ? Md.render(m.text) : esc(m.text)) + '</div></div>';
+        const md = window.Md ? Md.render(m.text) : esc(m.text);
+        const meta = m.meta ? '<div class="ai-meta">' + esc(m.meta) + '</div>' : '';
+        return '<div class="ai-msg bot"><div class="ai-bubble md' + (m.streaming ? ' streaming' : '') + '">' + md + '</div>' + meta + '</div>';
       }).join('');
     }
 
@@ -225,31 +230,68 @@
 
     const built = C.buildAiMessages({ question: question, picked: picked, judged: judged, mode: mode, text: raw });
     const payload = [built[0]].concat(S.history.slice(-4), [built[1]]);
-    const pending = { role: 'assistant', pending: true };
+    const reqId = 'r' + Date.now() + '_' + Math.random().toString(16).slice(2, 6);
+    const pending = { role: 'assistant', pending: true, streaming: true, id: reqId, text: '', thinking: false };
     S.msgs.push(pending);
     S.busy = true;
     const input = document.getElementById('aiInput');
     if (input) input.value = '';
+    const t0 = Date.now();
     render();
 
+    // 主进程边算边推：先把字打出来，失败也不影响已经看到的部分
+    let off = null;
     try {
-      const r = await Store.aiChat({ messages: payload });
+      if (Store.onAiStream) {
+        off = Store.onAiStream(d => {
+          if (!d || d.id !== reqId) return;
+          if (d.type === 'delta') {
+            pending.pending = false;
+            pending.text += d.text;
+            scheduleRender();
+          } else if (d.type === 'thinking') {
+            pending.thinking = true;
+            scheduleRender();
+          }
+        });
+      }
+      const r = await (Store.aiStream ? Store.aiStream({ id: reqId, messages: payload }) : Store.aiChat({ messages: payload }));
       S.busy = false;
       S.msgs = S.msgs.filter(m => m !== pending);
       if (!r || !r.ok) {
         const msg = (r && (r.errors && r.errors.join('；')) || r.error) || '请求失败';
-        S.msgs.push({ role: 'assistant', error: true, text: msg + (r && r.needsConfig ? '（去设置里填一下）' : '') });
+        // 已经流出一部分就保留那部分，只提示"没答完"
+        if (pending.text && pending.text.trim()) {
+          S.msgs.push({ role: 'assistant', text: pending.text, meta: '没答完：' + msg });
+        } else {
+          S.msgs.push({ role: 'assistant', error: true, text: msg + (r && r.needsConfig ? '（去设置里填一下）' : '') });
+        }
       } else {
-        S.msgs.push({ role: 'assistant', text: r.text });
+        const finalText = (r.text && r.text.trim()) ? r.text : pending.text;
+        const sec = ((Date.now() - t0) / 1000).toFixed(1);
+        S.msgs.push({
+          role: 'assistant', text: finalText,
+          meta: (S.cfg && S.cfg.model ? S.cfg.model + ' · ' : '') + sec + ' 秒' + (r.truncated ? ' · 被超时截断' : '')
+        });
         S.history.push({ role: 'user', content: built[1].content });
-        S.history.push({ role: 'assistant', content: r.text });
+        S.history.push({ role: 'assistant', content: finalText });
       }
     } catch (e) {
       S.busy = false;
       S.msgs = S.msgs.filter(m => m !== pending);
-      S.msgs.push({ role: 'assistant', error: true, text: '调用失败：' + e.message });
+      if (pending.text && pending.text.trim()) S.msgs.push({ role: 'assistant', text: pending.text, meta: '中断：' + e.message });
+      else S.msgs.push({ role: 'assistant', error: true, text: '调用失败：' + e.message });
+    } finally {
+      if (off) { try { off(); } catch (e) { } }
     }
     render();
+  }
+
+  /** 流式增量很密：合并成 60ms 一次重绘，避免每个字都重排 */
+  let renderTimer = null;
+  function scheduleRender() {
+    if (renderTimer) return;
+    renderTimer = setTimeout(() => { renderTimer = null; render(); }, 60);
   }
 
   window.Ai = {

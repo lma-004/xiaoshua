@@ -62,6 +62,9 @@
     aiSetConfig: (cfg) => api.aiSetConfig(cfg),
     aiTest: (cfg) => api.aiTest(cfg),
     aiChat: (payload) => api.aiChat(payload),
+    /** 流式：主进程边算边推，onDelta 收增量；返回整段结果 */
+    aiStream: (payload) => api.aiStream(payload),
+    onAiStream: (cb) => api.onAiStream(cb),
     openExternal: (url) => api.openExternal(url),
     available: !!api
   };

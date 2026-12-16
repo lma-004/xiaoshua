@@ -18,5 +18,11 @@ contextBridge.exposeInMainWorld('api', {
   aiSetConfig: (cfg) => ipcRenderer.invoke('ai:config:set', cfg),
   aiTest: (cfg) => ipcRenderer.invoke('ai:test', cfg),
   aiChat: (payload) => ipcRenderer.invoke('ai:chat', payload),
+  aiStream: (payload) => ipcRenderer.invoke('ai:stream', payload),
+  onAiStream: (cb) => {
+    const handler = (e, data) => { try { cb(data); } catch (err) { /* 渲染层出错不影响主进程 */ } };
+    ipcRenderer.on('ai:stream', handler);
+    return () => ipcRenderer.removeListener('ai:stream', handler);
+  },
   openExternal: (url) => ipcRenderer.invoke('shell:open', url)
 });

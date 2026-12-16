@@ -92,6 +92,41 @@ console.log('\n[供应商预置]');
   ok('四家免费额度 + Ollama + 自定义', ['zhipu', 'qwen', 'ark', 'siliconflow', 'ollama', 'custom'].every(id => ids.includes(id)), ids);
   ok('每家都有 Base URL（自定义除外）', Core.AI_PROVIDERS.filter(p => p.id !== 'custom').every(p => /^https?:\/\//.test(p.baseUrl)));
   ok('每家都有获取 Key 的入口（Ollama/自定义除外）', Core.AI_PROVIDERS.filter(p => p.id !== 'ollama' && p.id !== 'custom').every(p => p.keyUrl));
+  ok('DeepSeek 在预置里且排第一', ids[0] === 'deepseek', ids);
+  const ds = Core.AI_PROVIDER_MAP.deepseek;
+  ok('DeepSeek 的 Base URL 与默认模型', ds.baseUrl === 'https://api.deepseek.com/v1' && ds.model === 'deepseek-chat', ds);
+  ok('DeepSeek 可选 reasoner', (ds.models || []).includes('deepseek-reasoner'), ds.models);
+  ok('有下拉候选的供应商都包含默认模型', Core.AI_PROVIDERS.filter(p => (p.models || []).length).every(p => p.models.includes(p.model)));
+}
+
+console.log('\n[流式]');
+{
+  const cfg = { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', key: 'k' };
+  ok('stream 默认关闭', Core.aiRequestBody(cfg, []).stream === false);
+  ok('opts.stream 打开', Core.aiRequestBody(cfg, [], { stream: true }).stream === true);
+  const d1 = Core.parseAiDelta({ choices: [{ delta: { content: '先算' }, finish_reason: null }] });
+  ok('增量正文', d1.text === '先算' && d1.done === false);
+  const d2 = Core.parseAiDelta({ choices: [{ delta: { reasoning_content: '想一想' } }] });
+  ok('reasoning 单独取出，不混进正文', d2.text === '' && d2.reasoning === '想一想');
+  const d3 = Core.parseAiDelta({ choices: [{ delta: {}, finish_reason: 'stop' }] });
+  ok('finish_reason 标记结束', d3.done === true);
+  const d4 = Core.parseAiDelta({ choices: [{ delta: { content: [{ type: 'text', text: '数组' }] } }] });
+  ok('数组式增量拼接', d4.text === '数组');
+  ok('空块不崩', Core.parseAiDelta(null).text === '' && Core.parseAiDelta({}).text === '');
+}
+
+console.log('\n[打乱选项时的上下文]');
+{
+  const q = {
+    id: 'x', subject: '计算机网络', chapter: '传输层', type: 'single', score: 2,
+    stem: 'UDP 分用依据的头部字段是', options: [{ key: 'A', text: '源端口' }, { key: 'B', text: '目的端口' }],
+    answer: ['A'], explanation: '解析里写"选 B"（原顺序）'
+  };
+  const plain = Core.questionToText(q);
+  ok('没打乱时不加提醒', plain.indexOf('打乱了选项顺序') < 0);
+  const shuffled = Core.questionToText(Object.assign({}, q, { optionsShuffled: true }));
+  ok('打乱后提醒按文字判断', shuffled.indexOf('打乱了选项顺序') >= 0);
+  ok('提醒不影响题干原文', shuffled.indexOf('UDP 分用依据的头部字段是') >= 0);
 }
 
 console.log('\n结果：' + pass + ' 通过，' + fail + ' 失败');

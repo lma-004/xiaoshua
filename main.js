@@ -399,7 +399,15 @@ function registerIpc() {
   ipcMain.handle('ai:config:set', (e, cfg) => saveAiConfig(cfg));
 
   ipcMain.handle('ai:test', async (e, cfg) => {
-    const check = Core.checkAiConfig(cfg || {});
+    const incoming = cfg || {};
+    const old = readJsonSafe(AI_FILE) || {};
+    // 设置页的 Key 框留空 = 用已保存的那把；只比较 Base URL，避免切供应商时误用旧 Key
+    const merged = Object.assign({}, old, incoming);
+    if (!String(incoming.key || '').trim() && old.key &&
+      (!incoming.baseUrl || String(incoming.baseUrl).replace(/\/+$/, '') === String(old.baseUrl || '').replace(/\/+$/, ''))) {
+      merged.key = old.key;
+    }
+    const check = Core.checkAiConfig(merged);
     if (!check.ok) return { ok: false, errors: check.errors };
     const t0 = Date.now();
     const r = await aiPost(check.config, Core.aiRequestBody(check.config, [
@@ -418,6 +426,21 @@ function registerIpc() {
     if (!messages.length) return { ok: false, error: '没有要问的内容' };
     // 每次请求都从磁盘读配置，设置页改完立刻生效，不用重启
     const r = await aiPost(check.config, Core.aiRequestBody(check.config, messages), check.config.timeoutMs);
+    return Object.assign({ model: check.config.model }, r);
+  });
+
+  // 流式版本：边算边推 delta，渲染层能看着字一个个出来
+  ipcMain.handle('ai:stream', async (e, payload) => {
+    const p = payload || {};
+    const saved = readJsonSafe(AI_FILE) || {};
+    const check = Core.checkAiConfig(p.config || saved);
+    if (!check.ok) return { ok: false, needsConfig: true, errors: check.errors };
+    const messages = Array.isArray(p.messages) ? p.messages.slice(-6) : [];
+    if (!messages.length) return { ok: false, error: '没有要问的内容' };
+    const body = Core.aiRequestBody(check.config, messages, { stream: true });
+    const r = await aiStreamPost(check.config, body, {
+      sender: e.sender, id: String(p.id || ''), timeoutMs: check.config.timeoutMs
+    });
     return Object.assign({ model: check.config.model }, r);
   });
 
@@ -494,10 +517,27 @@ function saveAiConfig(incoming) {
 function aiErrorMessage(status, detail) {
   const d = String(detail || '').slice(0, 200);
   if (status === 401 || status === 403) return 'Key 不对或没有该模型的权限（HTTP ' + status + '）' + (d ? '：' + d : '');
+  if (status === 402) return '账户余额不足（HTTP 402），去供应商后台充值，或换个免费模型';
+  if (status === 400) return '请求被拒（HTTP 400），多半是模型名写错或这题太长' + (d ? '：' + d : '');
   if (status === 404) return 'Base URL 或模型名不对（HTTP 404）' + (d ? '：' + d : '');
   if (status === 429) return '免费额度用完了或请求太频繁（HTTP 429），等一会儿或换个供应商';
   if (status >= 500) return '模型服务端出错（HTTP ' + status + '），稍后重试';
   return '请求失败（HTTP ' + status + '）' + (d ? '：' + d : '');
+}
+
+/** 把错误响应体转成人话 */
+function aiErrorFromText(status, raw) {
+  const body = String(raw || '');
+  let json = null;
+  try { json = JSON.parse(body); } catch (e) { /* 有些网关直接返纯文本 */ }
+  const detail = (json && ((json.error && (json.error.message || json.error.code)) || json.message)) || body;
+  return { ok: false, status: status, error: aiErrorMessage(status, detail) };
+}
+
+async function aiErrorFromResponse(res) {
+  let raw = '';
+  try { raw = await res.text(); } catch (e) { raw = ''; }
+  return aiErrorFromText(res.status, raw);
 }
 
 async function aiPost(cfg, body, timeoutMs) {
@@ -511,12 +551,9 @@ async function aiPost(cfg, body, timeoutMs) {
       method: 'POST', headers: headers, body: JSON.stringify(body), signal: ctrl.signal
     });
     const raw = await res.text();
+    if (!res.ok) return aiErrorFromText(res.status, raw);
     let json = null;
     try { json = JSON.parse(raw); } catch (e) { /* 有些网关返回纯文本错误 */ }
-    if (!res.ok) {
-      const detail = (json && ((json.error && (json.error.message || json.error.code)) || json.message)) || raw;
-      return { ok: false, status: res.status, error: aiErrorMessage(res.status, detail) };
-    }
     const content = Core.parseAiResponse(json);
     if (!content) return { ok: false, status: res.status, error: '模型没有返回内容：' + String(raw).slice(0, 160) };
     return { ok: true, text: Core.cleanAiText(content), usage: (json && json.usage) || null };
@@ -525,6 +562,111 @@ async function aiPost(cfg, body, timeoutMs) {
       return { ok: false, error: '等了 ' + Math.round(ms / 1000) + ' 秒没有响应，可能是网络卡住或模型排队，换个模型或稍后再试' };
     }
     return { ok: false, error: '连不上 ' + cfg.baseUrl + '：' + (e && e.message ? e.message : '未知网络错误') };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 流式请求：SSE 边收边把增量塞给渲染层（sender.send('ai:stream', …)），最后返回整段。
+ * 和 aiPost 共用错误话术；一旦收到内容就先把内容显示出来，卡住也只影响尾巴。
+ */
+async function aiStreamPost(cfg, body, opts) {
+  const o = opts || {};
+  const ms = o.timeoutMs || 60000;
+  const sender = o.sender || null;
+  const reqId = o.id || '';
+  const push = (payload) => {
+    try { if (sender && !sender.isDestroyed()) sender.send('ai:stream', Object.assign({ id: reqId }, payload)); } catch (e) { /* 窗口关了就算了 */ }
+  };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  const headers = { 'content-type': 'application/json', accept: 'text/event-stream' };
+  if (cfg.key) headers.authorization = 'Bearer ' + cfg.key;
+  let text = '';
+  try {
+    const res = await fetch(cfg.baseUrl + '/chat/completions', {
+      method: 'POST', headers: headers, body: JSON.stringify(body), signal: ctrl.signal
+    });
+    const ctype = String(res.headers.get('content-type') || '');
+    if (!res.ok) {
+      const err = await aiErrorFromResponse(res);
+      push({ type: 'error', error: err.error });
+      return err;
+    }
+    // 有些中转网关不理 stream=true，直接回整段 JSON
+    if (ctype.indexOf('text/event-stream') < 0) {
+      const raw = await res.text();
+      let json = null;
+      try { json = JSON.parse(raw); } catch (e) { }
+      const content = Core.parseAiResponse(json);
+      if (!content) {
+        const err = { ok: false, error: '模型没有返回内容：' + String(raw).slice(0, 160) };
+        push({ type: 'error', error: err.error });
+        return err;
+      }
+      text = Core.cleanAiText(content);
+      push({ type: 'delta', text: text });
+      push({ type: 'done', text: text, usage: (json && json.usage) || null });
+      return { ok: true, text: text, usage: (json && json.usage) || null };
+    }
+
+    const reader = res.body.getReader();
+    const dec = new TextDecoder('utf-8');
+    let buf = '', usage = null, reasoningSent = false;
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buf += dec.decode(chunk.value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line || line.indexOf('data:') !== 0) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        let json = null;
+        try { json = JSON.parse(data); } catch (e) { continue; }
+        if (json.usage) usage = json.usage;
+        if (json.error) {
+          const err = { ok: false, error: aiErrorMessage(500, json.error.message || json.error) };
+          push({ type: 'error', error: err.error });
+          return err;
+        }
+        const d = Core.parseAiDelta(json);
+        if (d.text) {
+          text += d.text;
+          push({ type: 'delta', text: d.text });
+        } else if (d.reasoning && !text && !reasoningSent) {
+          reasoningSent = true;
+          push({ type: 'thinking' });
+        }
+      }
+    }
+    const clean = Core.cleanAiText(text);
+    if (!clean) {
+      const err = { ok: false, error: '模型这次没有返回内容，换个问法或换个模型试试' };
+      push({ type: 'error', error: err.error });
+      return err;
+    }
+    push({ type: 'done', text: clean, usage: usage });
+    return { ok: true, text: clean, usage: usage };
+  } catch (e) {
+    const aborted = e && (e.name === 'AbortError' || e.name === 'TimeoutError');
+    // 已经吐了一部分内容：当作成功，别把半截答案丢了
+    if (text && Core.cleanAiText(text)) {
+      const clean = Core.cleanAiText(text);
+      push({ type: 'done', text: clean, truncated: true });
+      return { ok: true, text: clean, truncated: true };
+    }
+    const err = {
+      ok: false,
+      error: aborted
+        ? '等了 ' + Math.round(ms / 1000) + ' 秒没有响应，可能是网络卡住或模型排队，换个模型或稍后再试'
+        : '连不上 ' + cfg.baseUrl + '：' + (e && e.message ? e.message : '未知网络错误')
+    };
+    push({ type: 'error', error: err.error });
+    return err;
   } finally {
     clearTimeout(timer);
   }

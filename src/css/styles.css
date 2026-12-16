@@ -469,6 +469,15 @@ h3.md-h { font-size: 15px; }
 .ai-bubble.typing i:nth-child(3) { animation-delay: .36s; }
 @keyframes ai-blink { 0%, 60%, 100% { opacity: .25; } 30% { opacity: 1; } }
 
+/* 流式输出：末尾一根跳动的光标，回答小字显示模型与耗时 */
+.ai-bubble.streaming::after {
+  content: ''; display: inline-block; width: 6px; height: 13px; margin-left: 2px;
+  background: var(--accent); border-radius: 1px; vertical-align: -2px;
+  animation: ai-caret 1s steps(2, start) infinite;
+}
+@keyframes ai-caret { 0%, 50% { opacity: 1; } 50.1%, 100% { opacity: 0; } }
+.ai-meta { font-size: 11px; color: var(--muted); margin: 4px 0 0 2px; }
+
 .ai-quick { padding: 8px 14px; border-top: 1px solid var(--line); display: flex; gap: 6px; flex-wrap: wrap; }
 .ai-quick .chip[disabled] { opacity: .5; cursor: default; }
 

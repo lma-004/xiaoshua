@@ -81,7 +81,17 @@
 9. 实现文件：`src/js/core.js`（`AI_PROVIDERS` / `AI_MODES` / `buildAiMessages` / `checkAiConfig` / `parseAiResponse` / `cleanAiText`）、`src/js/ai.js`（抽屉）、`src/js/app.js`（设置卡与事件、`aiContext`）、`main.js`（`ai:*` IPC）、`preload.js`、`src/css/styles.css`（`.ai-*`）
 10. 核验：`tests/ai.test.js`（36 项）+ `tools/ai-check.js` 配 `tools/mock-openai.js`（本地假接口，不花钱）跑通真实点击链路：浮钮 / 未配置引导 / 上下文条 / 快捷问 / Markdown / 追问带历史 / 供应商切换 / 测试连接
 
-未做（留给后续）：流式输出（现在是等整段返回，最长 60 秒）、`safeStorage` 加密、token 估算显示。
+未做（留给后续）：~~流式输出~~（已补，见下）、`safeStorage` 加密、token 估算显示。
+
+### 批次 2 补充（2026-12-16）：DeepSeek + 流式输出
+
+1. 预置 **DeepSeek（深度求索）** 置顶：Base URL `https://api.deepseek.com/v1`，模型 `deepseek-chat` / `deepseek-reasoner`（reasoner 会先思考再答，第一个字之前会有短暂"正在思考"）
+2. 每家供应商补 `models` 候选，设置页模型名输入框带下拉（`<datalist>`），切供应商自动换候选
+3. **流式输出**：`main.js` 的 `aiStreamPost` 走 SSE，主进程把增量通过 `ai:stream` 推给渲染层，抽屉里字一个个出现；网关不支持流式时自动退回整段 JSON；超时但已答一半时保留半截并标注"被超时截断"
+4. 错误话术补 402（余额不足）、400（模型名错/题目太长）
+5. 修：设置页 Key 框留空点"测试连接"原来会报"还没填 API Key"，现在会用已保存的 Key（仅当 Base URL 未变）
+6. 修：选项打乱后题库解析里的 A/B/C/D 会和新顺序对不上（AI 会被带偏，曾出现"题库答案是错的"这种误判）。现在给模型明确提示"按选项文字判断"，判题后解析标题旁也标一行"选项已打乱，字母可能对不上"
+7. 核验：`tests/ai.test.js` 50 项；`tools/ai-live.js` 用真实 Key 跑通：字数 217→602 递增证明流式、耗时 1.9 秒、测试连接"连接成功 · deepseek-chat · 287ms"；`tools/ai-check.js` 配假接口回归全过
 
 ## 批次 3 · 做题体验 ✅ 已完成
 

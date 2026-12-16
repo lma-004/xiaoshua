@@ -905,27 +905,44 @@
    */
   const AI_PROVIDERS = [
     {
+      id: 'deepseek', name: 'DeepSeek（深度求索）', baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat', keyUrl: 'https://platform.deepseek.com/api_keys',
+      models: ['deepseek-chat', 'deepseek-reasoner'],
+      note: 'deepseek-chat 又快又便宜，解析够用；deepseek-reasoner 会先想再答，难题更稳但更慢'
+    },
+    {
       id: 'zhipu', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-      model: 'glm-4-flash', keyUrl: 'https://bigmodel.cn/', note: 'GLM-4-Flash 免费额度，注册即有'
+      model: 'glm-4-flash', keyUrl: 'https://bigmodel.cn/',
+      models: ['glm-4-flash', 'glm-4-air', 'glm-4-plus'],
+      note: 'GLM-4-Flash 免费额度，注册即有'
     },
     {
       id: 'qwen', name: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-      model: 'qwen-flash', keyUrl: 'https://bailian.console.aliyun.com/', note: 'qwen-flash 有免费额度，百炼控制台取 Key'
+      model: 'qwen-flash', keyUrl: 'https://bailian.console.aliyun.com/',
+      models: ['qwen-flash', 'qwen-turbo', 'qwen-plus'],
+      note: 'qwen-flash 有免费额度，百炼控制台取 Key'
     },
     {
       id: 'ark', name: '豆包方舟', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-      model: 'doubao-seed-1-6-flash-250715', keyUrl: 'https://console.volcengine.com/ark', note: '模型名可填接入点 ID（ep-xxxx）'
+      model: 'doubao-seed-1-6-flash-250715', keyUrl: 'https://console.volcengine.com/ark',
+      models: ['doubao-seed-1-6-flash-250715', 'doubao-seed-1-6-250615'],
+      note: '模型名可填接入点 ID（ep-xxxx）'
     },
     {
       id: 'siliconflow', name: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1',
-      model: 'Qwen/Qwen2.5-7B-Instruct', keyUrl: 'https://cloud.siliconflow.cn/', note: '小模型免费，适合只问解析'
+      model: 'Qwen/Qwen2.5-7B-Instruct', keyUrl: 'https://cloud.siliconflow.cn/',
+      models: ['Qwen/Qwen2.5-7B-Instruct', 'deepseek-ai/DeepSeek-V3'],
+      note: '小模型免费，适合只问解析'
     },
     {
       id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1',
-      model: 'qwen2.5:7b', keyUrl: 'https://ollama.com/', note: '离线兜底，不需要 Key'
+      model: 'qwen2.5:7b', keyUrl: 'https://ollama.com/',
+      models: ['qwen2.5:7b', 'llama3.1:8b'],
+      note: '离线兜底，不需要 Key'
     },
     {
-      id: 'custom', name: '自定义（中转/自建）', baseUrl: '', model: '', keyUrl: '', note: '填 OpenAI 兼容的 Base URL，同学可共用中转'
+      id: 'custom', name: '自定义（中转/自建）', baseUrl: '', model: '', keyUrl: '', models: [],
+      note: '填 OpenAI 兼容的 Base URL，同学可共用中转'
     }
   ];
   const AI_PROVIDER_MAP = AI_PROVIDERS.reduce((o, p) => (o[p.id] = p, o), {});
@@ -966,6 +983,9 @@
     if (Array.isArray(q.options) && q.options.length) {
       lines.push('选项：');
       q.options.forEach(o => lines.push('  ' + o.key + '. ' + aiClip(o.text, 300)));
+      if (q.optionsShuffled) {
+        lines.push('（注意：界面这次打乱了选项顺序，题库解析里若提到 A/B/C/D 可能仍是原顺序，请按选项文字判断，不要直接引用解析里的字母。）');
+      }
     }
     if (Array.isArray(q.answer) && q.answer.length) lines.push('正确答案：' + q.answer.join(''));
     if (q.answerText) lines.push('参考答案：' + aiClip(q.answerText, 1500));
@@ -1037,14 +1057,30 @@
     return { ok: errors.length === 0, errors: errors, warnings: warnings, config: c };
   }
 
-  /** OpenAI 兼容请求体；stream 固定 false，主进程一次性取回 */
-  function aiRequestBody(cfg, messages) {
+  /** OpenAI 兼容请求体；opts.stream=true 时让服务端边算边吐（SSE） */
+  function aiRequestBody(cfg, messages, opts) {
     const c = normalizeAiConfig(cfg);
+    const o = opts || {};
     return {
       model: c.model,
       messages: messages || [],
       temperature: Number.isFinite(c.temperature) ? c.temperature : 0.3,
-      stream: false
+      stream: !!o.stream
+    };
+  }
+
+  /** 解析 SSE 单条增量：{text, reasoning, done}；兼容 reasoning_content（deepseek-reasoner） */
+  function parseAiDelta(json) {
+    if (!json || typeof json !== 'object') return { text: '', reasoning: '', done: false };
+    const ch = (json.choices && json.choices[0]) || {};
+    const d = ch.delta || ch.message || {};
+    let text = d.content;
+    if (Array.isArray(text)) text = text.map(p => (typeof p === 'string' ? p : (p && p.text) || '')).join('');
+    return {
+      text: String(text == null ? '' : text),
+      reasoning: String(d.reasoning_content == null ? '' : d.reasoning_content),
+      done: !!ch.finish_reason,
+      usage: json.usage || null
     };
   }
 
@@ -1200,7 +1236,7 @@
     applySignal, setReason, markMastered, dueDiff, reviewQueue, chapterStats, pickSupplement, reasonStats,
     AI_PROVIDERS, AI_PROVIDER_MAP, AI_MODES, AI_MODE_MAP, AI_SYSTEM_PROMPT,
     aiClip, questionToText, buildAiMessages, normalizeAiConfig, checkAiConfig,
-    aiRequestBody, parseAiResponse, cleanAiText,
+    aiRequestBody, parseAiDelta, parseAiResponse, cleanAiText,
     TARGET_SCORE_DEFAULT, SLOW_FACTOR, SLOW_MIN_SEC, SLOW_MAX_SEC, isAmbiguous, shuffleOptions, examAnalysis
   };
 });
