@@ -30,6 +30,7 @@
     { key: 'exam', label: '模拟考试', ico: '⏱' },
     { key: 'wrong', label: '错题本', ico: '✗', badge: () => Object.keys(app.state.wrong || {}).length },
     { key: 'fav', label: '收藏', ico: '★', badge: () => Object.keys(app.state.fav || {}).length },
+    { key: 'search', label: '全局搜索', ico: '⌕' },
     { group: '数据与设置' },
     { key: 'stats', label: '学习统计', ico: '▤' },
     { key: 'bank', label: '题库管理', ico: '▦' },
@@ -113,7 +114,8 @@
     home: ['首页', ''], review: ['今日复习', '按盒子模型排程：逾期优先'], practice: ['章节练习', ''], practiceDone: ['练习小结', ''],
     exam: ['模拟考试', ''], examGrade: ['主观题自评', '客观题已自动判分'],
     examReport: ['考试成绩', ''], wrong: ['错题本', ''], fav: ['收藏夹', ''],
-    stats: ['学习统计', ''], bank: ['题库管理', ''], settings: ['设置', '']
+    stats: ['学习统计', ''], bank: ['题库管理', ''], settings: ['设置', ''],
+    search: ['全局搜索', '题干 / 选项 / 解析 / 标签，Ctrl+K 随时调出']
   };
 
   function go(route) {
@@ -127,7 +129,7 @@
     document.getElementById('pageSub').textContent = sub;
     const view = document.getElementById('view');
     const topRight = document.getElementById('topRight');
-    const prevScroll = view.scrollTop;
+    const prevScroll = (document.querySelector('.content') || view).scrollTop;
     const sameRoute = app._lastRoute === app.route;
     app._lastRoute = app.route;
 
@@ -149,17 +151,25 @@
       case 'fav': html = viewFav(); break;
       case 'stats': html = viewStats(); break;
       case 'bank': html = viewBank(); break;
+      case 'search': html = viewSearch(); break;
       case 'settings': html = viewSettings(); right = topRightHtml(); break;
     }
     view.innerHTML = html;
     topRight.innerHTML = right;
+    // 真正的滚动容器是 .content（#view 自身不滚），两处都设，兼容后续改结构
+    const scroller = document.querySelector('.content');
     // 答题页翻题回到顶部；其他页面重绘（如自评、筛选）保持原滚动位置
-    if (app.route === 'practice' || app.route === 'exam') view.scrollTop = 0;
-    else view.scrollTop = sameRoute ? prevScroll : 0;
+    const nextTop = (app.route === 'practice' || app.route === 'exam') ? 0 : (sameRoute ? prevScroll : 0);
+    view.scrollTop = nextTop;
+    if (scroller) scroller.scrollTop = nextTop;
     renderNav();
     if (window.Ai) {
       Ai.setVisible(app.route === 'practice' || app.route === 'exam');
       if (Ai.isOpen()) Ai.render();
+    }
+    if (app.route === 'search') {
+      const si = document.getElementById('searchInput');
+      if (si) si.focus();
     }
   }
 
@@ -467,6 +477,10 @@
           [['random', '随机'], ['sequence', '按题号顺序']].map(x =>
             '<div class="chip' + (s.order === x[0] ? ' on' : '') + '" data-act="set-order" data-value="' + x[0] + '">' + x[1] + '</div>').join('') +
         '</div></div>' +
+        '<div class="field" style="margin-bottom:0"><label>选项顺序</label><div class="chips">' +
+          '<div class="chip' + (app.state.settings.shuffleOptions ? ' on' : '') + '" data-act="toggle-shuffle">' +
+            (app.state.settings.shuffleOptions ? '已打乱（防背题）' : '按原顺序') + '</div>' +
+        '</div></div>' +
         '<div class="field" style="margin-bottom:0"><label>题量</label><div class="chips">' +
           [10, 20, 30, 50, 0].map(n =>
             '<div class="chip' + (s.count === n ? ' on' : '') + '" data-act="set-count" data-value="' + n + '">' + (n || '全部') + '</div>').join('') +
@@ -508,21 +522,69 @@
 
   function startPractice(opts) {
     const o = opts || {};
-    let qs = o.items ? o.items : C.pickQuestions(practicePool(), {
+    let qs = o.items ? o.items.slice() : C.pickQuestions(practicePool(), {
       order: app.setup.order,
       count: app.setup.count || 0
     });
     if (!qs.length) return U.toast('没有符合条件的题目，先去题库导入吧');
+
+    // 打乱选项（批次 3）：含"以上都对"这类选项的题整题不洗，保证语义不变
+    const override = {};
+    let skippedAmbiguous = 0;
+    if (app.state.settings.shuffleOptions) {
+      qs.forEach(q => {
+        const r = C.shuffleOptions(q);
+        if (r.skipped === 'ambiguous') skippedAmbiguous++;
+        if (r.shuffled) override[q.id] = r.question;
+      });
+    }
+
     app.practice = {
       items: qs.map(q => q.id),
       idx: 0,
       answers: {},
       judged: {},
+      qs: override,
+      spent: {},
+      tickAt: Date.now(),
       title: o.title || sessionTitle(),
       startedAt: new Date().toISOString(),
       finished: false
     };
+    startPracticeClock();
     go('practice');
+    if (skippedAmbiguous) {
+      U.toast('有 ' + skippedAmbiguous + ' 道题含「以上都对」这类选项，为保证题意没有打乱');
+    }
+  }
+
+  /* 单题节奏计时（批次 3）：每题从进入开始算，切题时累计 */
+  function startPracticeClock() {
+    stopPracticeClock();
+    app.qTimer = setInterval(() => {
+      const el = document.getElementById('qClock');
+      if (!el || !app.practice || app.practice.finished) return;
+      const sec = Math.max(0, Math.round((Date.now() - (app.practice.tickAt || Date.now())) / 1000));
+      el.textContent = U.clock(sec);
+      el.className = 'tag' + (sec > 300 ? ' tag-red' : (sec > 120 ? ' tag-amber' : ''));
+    }, 1000);
+  }
+
+  function stopPracticeClock() {
+    if (app.qTimer) clearInterval(app.qTimer);
+    app.qTimer = null;
+  }
+
+  /** 把当前题已经花的时间累计进去（切题 / 交卷前调用） */
+  function flushQTime(store, id) {
+    const s = store || app.practice;
+    if (!s || !s.tickAt) return 0;
+    const now = Date.now();
+    const delta = Math.max(0, now - s.tickAt);
+    const qid = id || (s.items && s.items[s.idx]);
+    if (qid) s.spent[qid] = (s.spent[qid] || 0) + delta;
+    s.tickAt = now;
+    return (s.spent[qid] || 0);
   }
 
   function sessionTitle() {
@@ -536,7 +598,9 @@
   }
 
   function curQ() {
-    return app.qmap.get(app.practice.items[app.practice.idx]);
+    const p = app.practice;
+    const id = p.items[p.idx];
+    return (p.qs && p.qs[id]) || app.qmap.get(id);
   }
 
   function viewPractice() {
@@ -557,6 +621,7 @@
       '<span class="tag">已作答 ' + doneCount + '</span>' +
       '<span class="tag tag-green">正确 ' + rightCount + '</span>' +
       '<span class="tag">正确率 ' + (judgedCount ? U.pct(rightCount / judgedCount, 0) : '—') + '</span>' +
+      '<span class="tag" id="qClock" title="本题用时">' + U.clock(0) + '</span>' +
       '<button class="btn btn-sm btn-ghost" data-act="exit-practice">退出</button>' +
       '</div></div>';
 
@@ -739,9 +804,10 @@
     const q = curQ();
     const a = app.practice.answers[q.id] || {};
     if (!a.choice || !a.choice.length) return U.toast('请先选择一个答案');
-    const out = C.applyAnswer(app.state, q, { choice: a.choice }, q.score);
+    const ms = flushQTime(app.practice, q.id);
+    const out = C.applyAnswer(app.state, q, { choice: a.choice, ms: ms }, q.score);
     app.state = out.state;
-    logEvent(q, { choice: a.choice }, q.score);
+    logEvent(q, { choice: a.choice, ms: ms }, q.score);
     app.practice.judged[q.id] = out.result;
     Store.saveState(app.state);
     render();
@@ -749,7 +815,8 @@
 
   function selfGrade(v) {
     const q = curQ();
-    const resp = { self: Number(v), text: (app.practice.answers[q.id] || {}).text };
+    const ms = flushQTime(app.practice, q.id);
+    const resp = { self: Number(v), text: (app.practice.answers[q.id] || {}).text, ms: ms };
     const out = C.applyAnswer(app.state, q, resp, q.score);
     app.state = out.state;
     logEvent(q, resp, q.score);
@@ -839,6 +906,8 @@
       idx: 0,
       answers: {},
       grades: {},
+      spent: {},
+      tickAt: Date.now(),
       startedAt: Date.now(),
       deadline: Date.now() + minutes * 60000,
       durationMin: minutes,
@@ -901,6 +970,16 @@
   function stopTimer() {
     if (app.timer) clearInterval(app.timer);
     app.timer = null;
+  }
+
+  /** 考试里当前题的时间累计 */
+  function flushExamTime() {
+    const e = app.exam;
+    if (!e || !e.tickAt) return;
+    const now = Date.now();
+    const it = e.items[e.idx];
+    if (it && it.qid) e.spent[it.qid] = (e.spent[it.qid] || 0) + Math.max(0, now - e.tickAt);
+    e.tickAt = now;
   }
 
   function viewExam() {
@@ -966,6 +1045,7 @@
     }
     e.submitted = true;
     e.submitAt = Date.now();
+    flushExamTime();
     stopTimer();
     const hasEssay = e.items.some(it => app.qmap.get(it.qid) && app.qmap.get(it.qid).type === 'essay');
     if (hasEssay) {
@@ -1028,11 +1108,12 @@
         : { choice: a.choice || [] };
       // 完全没作答的题：计入卷面总分（0 分），但不写入作答记录、不塞进错题本
       const touched = isEssay ? (it.qid in e.grades || (a.text || '').trim() !== '') : (a.choice || []).length > 0;
+      const ms = (e.spent && e.spent[q.id]) || 0;
       let res;
       if (touched) {
-        const out = C.applyAnswer(app.state, q, resp, it.score);
+        const out = C.applyAnswer(app.state, q, Object.assign({}, resp, { ms: ms }), it.score);
         app.state = out.state;
-        logEvent(q, resp, it.score);
+        logEvent(q, Object.assign({}, resp, { ms: ms }), it.score);
         res = out.result;
       } else {
         res = { status: 'blank', gained: 0, full: it.score };
@@ -1047,7 +1128,7 @@
         bySubject[q.subject].count++;
         if (res.status === 'correct') { objRight++; bySubject[q.subject].right++; }
       }
-      detail.push({ qid: q.id, score: it.score, gained: res.gained, status: res.status, choice: a.choice || [], self: resp.self });
+      detail.push({ qid: q.id, score: it.score, gained: res.gained, status: res.status, choice: a.choice || [], self: resp.self, ms: ms });
     });
 
     const usedSec = Math.round(((e.submitAt || Date.now()) - e.startedAt) / 1000);
@@ -1061,6 +1142,7 @@
       maxScore: maxScore,
       objectiveRight: objRight,
       objectiveCount: objCount,
+      targetScore: Number(app.state.settings.targetScore || C.TARGET_SCORE_DEFAULT),
       bySubject: bySubject,
       detail: detail
     };
@@ -1077,6 +1159,7 @@
     const rate = r.maxScore ? r.totalScore / r.maxScore : 0;
     const objRate = r.objectiveCount ? r.objectiveRight / r.objectiveCount : 0;
     const wrongs = r.detail.filter(d => d.status !== 'correct');
+    const an = C.examAnalysis(r, app.bank.questions, { targetScore: app.state.settings.targetScore });
 
     const subjBars = Object.values(r.bySubject).map(s => {
       const p = s.max ? s.score / s.max : 0;
@@ -1084,6 +1167,51 @@
         '<div class="pbar"><div class="progress"><i style="width:' + (p * 100).toFixed(1) + '%"></i></div></div>' +
         '<div class="pc">' + Math.round(s.score * 10) / 10 + '/' + s.max + ' 分</div></div>';
     }).join('');
+
+    // 章节结构：只列丢分最多的前 8 章
+    const chapterRows = an.byChapter.slice(0, 8).map(c =>
+      '<tr><td>' + esc(c.subject) + '</td><td>' + esc(c.chapter) + '</td>' +
+      '<td class="num">' + c.count + '</td>' +
+      '<td class="num">' + Math.round(c.score * 10) / 10 + '/' + c.max + '</td>' +
+      '<td class="num">' + U.pct(c.rate, 0) + '</td>' +
+      '<td class="num" style="color:' + (c.gap > 0 ? 'var(--bad)' : 'var(--muted)') + '">' + c.gap + '</td></tr>').join('');
+
+    const chapterCard = an.byChapter.length
+      ? '<div class="card mt16"><div class="card-title">章节结构</div>' +
+        '<div class="card-desc">按本卷抽到的题统计，丢分多的排在前面（缺口分 = 该章卷面分 × (1 − 得分率)）</div>' +
+        '<table class="table"><thead><tr><th>科目</th><th>章节</th><th class="num">题量</th><th class="num">得分</th><th class="num">得分率</th><th class="num">缺口分</th></tr></thead>' +
+        '<tbody>' + chapterRows + '</tbody></table></div>'
+      : '';
+
+    const slowCard = an.slow.length
+      ? '<div class="card mt16"><div class="card-title">超时题（' + an.slow.length + '）</div>' +
+        '<div class="card-desc">全卷平均 ' + an.avgSec + ' 秒/题，超过 ' + Math.round(an.slowThreshold) + ' 秒的题按超时标记。考场上这类题最容易吃掉后面会的分。</div>' +
+        '<div class="list">' + an.slow.map(s => {
+          const q = app.qmap.get(s.qid);
+          if (!q) return '';
+          return '<div class="list-row" style="align-items:flex-start">' +
+            '<span class="tag tag-amber">' + U.clock(s.sec) + '</span>' +
+            '<div class="grow"><div class="t" style="white-space:normal">' + esc(q.stem.slice(0, 56)) + (q.stem.length > 56 ? '…' : '') + '</div>' +
+            '<div class="m">' + esc(q.subject) + ' · ' + esc(q.chapter) + ' · 用时是平均值的 ' + s.ratio + ' 倍 · ' +
+              (s.status === 'correct' ? '答对了但太慢' : (s.status === 'blank' ? '没答' : '答错')) + '</div></div>' +
+            '<button class="btn btn-sm" data-act="view-q" data-qid="' + q.id + '">查看</button></div>';
+        }).join('') + '</div></div>'
+      : '';
+
+    const blankCard = an.blank.length
+      ? '<div class="card mt16"><div class="card-title">没来得及做的题（' + an.blank.length + '）</div>' +
+        '<div class="card-desc">这些题直接按 0 分算。先把它们补进错题本，比反复刷会的题有用。</div>' +
+        '<div class="chips">' + an.blank.slice(0, 12).map(b => {
+          const q = app.qmap.get(b.qid);
+          return q ? '<span class="chip" data-act="view-q" data-qid="' + q.id + '">' + esc(q.subject) + ' · ' + esc(q.chapter) + '</span>' : '';
+        }).join('') + '</div></div>'
+      : '';
+
+    const target = an.target;
+    const targetCard = statCard('目标分对比',
+      (target.reached ? '+' : '') + target.diff,
+      '分',
+      '目标 ' + target.score + ' / 本卷 ' + target.total + '，' + (target.reached ? '达标' : '差 ' + Math.abs(target.diff) + ' 分'));
 
     const wrongList = wrongs.length ? '<div class="card mt16"><div class="card-title">错题与薄弱点（' + wrongs.length + '）</div>' +
       '<div class="list">' + wrongs.map(d => {
@@ -1098,11 +1226,11 @@
 
     return '<div class="card" style="text-align:center;padding:32px 24px">' +
       '<div class="muted small">408 模拟考试 · ' + U.dateTime(r.finishedAt) + '</div>' +
-      '<div style="font-size:52px;font-weight:650;letter-spacing:-1.5px;line-height:1.1;margin:8px 0">' + r.totalScore + '<span style="font-size:20px;color:#8b93a7;font-weight:400"> / ' + r.maxScore + '</span></div>' +
-      '<div class="muted">得分率 ' + U.pct(rate, 1) + ' · 用时 ' + U.humanDuration(r.usedSec) + ' / 限时 ' + r.durationMin + ' 分钟</div>' +
+      '<div style="font-size:52px;font-weight:650;letter-spacing:-1.5px;line-height:1.1;margin:8px 0">' + r.totalScore + '<span style="font-size:20px;color:var(--muted);font-weight:400"> / ' + r.maxScore + '</span></div>' +
+      '<div class="muted">得分率 ' + U.pct(rate, 1) + ' · 用时 ' + U.humanDuration(r.usedSec) + ' / 限时 ' + r.durationMin + ' 分钟' + (an.avgSec ? ' · 平均 ' + an.avgSec + ' 秒/题' : '') + '</div>' +
       '<div class="grid grid-3 mt24" style="text-align:left">' +
         statCard('客观题正确率', U.pct(objRate, 0), '', r.objectiveRight + '/' + r.objectiveCount + ' 题') +
-        statCard('预计档次', rate >= 0.75 ? '稳' : (rate >= 0.6 ? '中等' : '需加强'), '', rate >= 0.75 ? '按此水平可冲 120+ ' : '目标 120 分需达 80%') +
+        targetCard +
         statCard('错题数', wrongs.length, '题', '仅答错的进入错题本，未答按 0 分') +
       '</div>' +
       '<div class="row mt24" style="justify-content:center">' +
@@ -1112,7 +1240,7 @@
       '</div>' +
     '</div>' +
     '<div class="card mt16"><div class="card-title">各科得分</div><div class="card-desc">按本卷实际抽到的分值统计（真题为 45 / 45 / 35 / 25）</div>' + subjBars + '</div>' +
-    wrongList;
+    chapterCard + slowCard + blankCard + wrongList;
   }
 
   /* ================= 错题本 / 收藏 ================= */
@@ -1314,6 +1442,49 @@
       rows + '</div>';
   }
 
+  /* ===== 全局搜索（批次 3） ===== */
+
+  function searchHits() {
+    const kw = String(app.searchQ || '').trim().toLowerCase();
+    if (!kw) return [];
+    const hits = [];
+    app.bank.questions.forEach(q => {
+      const hay = [
+        q.stem, q.chapter, q.subject, q.explanation, q.answerText,
+        (q.options || []).map(o => o.text).join(' '),
+        (q.tags || []).join(' ')
+      ].join(' ').toLowerCase();
+      if (hay.indexOf(kw) >= 0) hits.push(q);
+    });
+    return hits;
+  }
+
+  function searchResultsHtml() {
+    const kw = String(app.searchQ || '').trim();
+    if (!kw) return '';
+    const hits = searchHits();
+    if (!hits.length) return '<div class="empty">没搜到，换个关键词试试</div>';
+    return '<div class="muted small" style="margin-bottom:8px">共 ' + hits.length + ' 条' + (hits.length > 50 ? '，显示前 50 条' : '') + '</div>' +
+      hits.slice(0, 50).map(q => {
+        const p = app.state.progress[q.id];
+        const w = app.state.wrong[q.id];
+        const stat = w ? (w.mastered === 2 ? '已掌握' : '待攻克') : (p ? '做对过' : '没做过');
+        return '<div class="list-row">' +
+          '<span class="tag tag-subject">' + esc(q.subject) + '</span>' +
+          '<div class="grow"><div class="t" style="white-space:normal">' + esc(q.stem.slice(0, 70)) + (q.stem.length > 70 ? '…' : '') + '</div>' +
+          '<div class="m">' + esc(q.chapter) + ' · ' + esc(C.TYPE_LABELS[q.type] || q.type) + ' · ' + stat +
+            ((q.tags || []).length ? ' · ' + esc((q.tags || []).slice(0, 3).join(' / ')) : '') + '</div></div>' +
+          '<button class="btn btn-sm" data-act="view-q" data-qid="' + q.id + '">查看</button></div>';
+      }).join('');
+  }
+
+  function viewSearch() {
+    return '<div class="card"><div class="card-title">全局搜索</div>' +
+      '<div class="card-desc">搜题干、选项、解析、章节、标签。Ctrl+K 随时调出，搜索框里按 Esc 清空。</div>' +
+      '<input class="input" id="searchInput" placeholder="如：拥塞窗口 / TLB / 拓扑排序 / 2019真题" value="' + esc(app.searchQ || '') + '" />' +
+      '<div class="list mt16" id="searchResults">' + searchResultsHtml() + '</div></div>';
+  }
+
   /* ================= 题库管理 ================= */
   function viewBank() {
     const files = app.bank.files || [];
@@ -1390,6 +1561,8 @@
           '<input class="input" id="setScore" type="number" min="1" max="10" step="0.5" value="' + s.objectiveScore + '" /></div>' +
         '<div class="field"><label>模拟考试时长（分钟）</label>' +
           '<input class="input" id="setExamMinutes" type="number" min="10" max="300" value="' + s.examMinutes + '" /></div>' +
+        '<div class="field"><label>模考目标分（150 分制）</label>' +
+          '<input class="input" id="setTargetScore" type="number" min="10" max="150" value="' + (s.targetScore || C.TARGET_SCORE_DEFAULT) + '" /></div>' +
         '<div class="list-row" style="padding-left:0;padding-right:0"><div class="grow">' +
           '<div class="t">已掌握 30 天抽查</div>' +
           '<div class="m">连对两次的题 30 天后抽一次；抽查答错自动回到第 1 层</div></div>' +
@@ -1531,6 +1704,7 @@
             if (!ok) return;
           }
           if (target === 'practice' && app.practice && app.practice.finished) app.practice = null;
+          if (app.practice) { flushQTime(); stopPracticeClock(); }
           go(target);
           break;
         }
@@ -1564,12 +1738,14 @@
         case 'start-practice': startPractice(); break;
         case 'restart-practice': app.practice = null; startPractice(); break;
         case 'exit-practice': {
+          flushQTime();
+          stopPracticeClock();
           if (app.practice && Object.keys(app.practice.judged).length) app.practice.finished = true;
           else { app.practice = null; go('home'); return; }
           render();
           break;
         }
-        case 'finish-practice': app.practice.finished = true; render(); break;
+        case 'finish-practice': flushQTime(); stopPracticeClock(); app.practice.finished = true; render(); break;
         case 'opt': {
           const key = el.dataset.key;
           const q = curQ();
@@ -1587,15 +1763,16 @@
           break;
         }
         case 'submit-answer': submitAnswer(); break;
-        case 'prev-q': if (app.practice.idx > 0) { app.practice.idx--; render(); } break;
+        case 'prev-q': if (app.practice.idx > 0) { flushQTime(); app.practice.idx--; render(); } break;
         case 'next-q': {
           const p = app.practice;
-          if (p.idx >= p.items.length - 1) { p.finished = true; }
+          flushQTime();
+          if (p.idx >= p.items.length - 1) { p.finished = true; stopPracticeClock(); }
           else p.idx++;
           render();
           break;
         }
-        case 'goto-q': app.practice.idx = Number(el.dataset.i); render(); break;
+        case 'goto-q': flushQTime(); app.practice.idx = Number(el.dataset.i); render(); break;
         case 'show-solution': {
           const q = curQ();
           app.practice.answers[q.id] = Object.assign({}, app.practice.answers[q.id], { showSolution: true });
@@ -1719,9 +1896,9 @@
           render();
           break;
         }
-        case 'exam-goto': app.exam.idx = Number(el.dataset.i); render(); break;
-        case 'exam-prev': if (app.exam.idx > 0) { app.exam.idx--; render(); } break;
-        case 'exam-next': if (app.exam.idx < app.exam.items.length - 1) { app.exam.idx++; render(); } break;
+        case 'exam-goto': flushExamTime(); app.exam.idx = Number(el.dataset.i); render(); break;
+        case 'exam-prev': if (app.exam.idx > 0) { flushExamTime(); app.exam.idx--; render(); } break;
+        case 'exam-next': if (app.exam.idx < app.exam.items.length - 1) { flushExamTime(); app.exam.idx++; render(); } break;
         case 'exam-submit': submitExam(false); break;
         case 'exam-quit': {
           const ok = await U.confirmBox('放弃本次考试？', '本次答题不会计入成绩记录。', '放弃考试');
@@ -1784,11 +1961,21 @@
           const g = Number((document.getElementById('setGoal') || {}).value) || 30;
           const sc = Number((document.getElementById('setScore') || {}).value) || 2;
           const em = Number((document.getElementById('setExamMinutes') || {}).value) || 180;
+          const ts = Number((document.getElementById('setTargetScore') || {}).value) || C.TARGET_SCORE_DEFAULT;
           app.state.settings.dailyGoal = g;
           app.state.settings.objectiveScore = sc;
           app.state.settings.examMinutes = em;
+          app.state.settings.targetScore = Math.max(10, Math.min(150, ts));
           await Store.saveState(app.state, true);
           U.toast('已保存');
+          render();
+          break;
+        }
+        case 'toggle-shuffle': {
+          app.state.settings.shuffleOptions = !app.state.settings.shuffleOptions;
+          await Store.saveState(app.state);
+          U.toast(app.state.settings.shuffleOptions ? '之后开始的练习会打乱选项（含「以上都对」的题不打乱）' : '选项恢复原顺序');
+          render();
           break;
         }
         case 'export-data': {
@@ -1883,6 +2070,11 @@
         Store.saveState(app.state);
       }
       if (el.id === 'bankText') app.bankText = el.value;
+      if (el.id === 'searchInput') {
+        app.searchQ = el.value;
+        const box = document.getElementById('searchResults');
+        if (box) box.innerHTML = searchResultsHtml();
+      }
     });
 
     document.addEventListener('change', (e) => {
@@ -1902,6 +2094,18 @@
       if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'j') {
         e.preventDefault();
         if (window.Ai && (app.route === 'practice' || app.route === 'exam' || Ai.isOpen())) Ai.toggle();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'k') {
+        e.preventDefault();
+        go('search');
+        return;
+      }
+      if (e.target.id === 'searchInput' && e.key === 'Escape') {
+        e.target.value = '';
+        app.searchQ = '';
+        const box = document.getElementById('searchResults');
+        if (box) box.innerHTML = '';
         return;
       }
       if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;

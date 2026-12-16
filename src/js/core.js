@@ -456,7 +456,9 @@
       objectiveScore: 2,
       instantFeedback: true,
       examMinutes: 180,
-      reviewCheck: true
+      reviewCheck: true,
+      targetScore: TARGET_SCORE_DEFAULT,
+      shuffleOptions: false
     }, s.settings || {});
     s.progress = s.progress || {};
     s.wrong = s.wrong || {};
@@ -1069,6 +1071,115 @@
     return t.trim();
   }
 
+  /* ---------------- 批次 3：洗牌 / 模考分析 ---------------- */
+
+  /** 目标分（卷面 150 分制，默认按 120 分冲） */
+  const TARGET_SCORE_DEFAULT = 120;
+  /** 超时题判定：超过卷面平均每题用时 SLOW_FACTOR 倍，不低于 SLOW_MIN_SEC 秒，也不高于 SLOW_MAX_SEC 秒 */
+  const SLOW_FACTOR = 2;
+  const SLOW_MIN_SEC = 90;
+  const SLOW_MAX_SEC = 180;
+
+  /**
+   * 歧义题：选项里出现"以上都对 / 都不对 / 均正确"这类，选项顺序本身就是答案语义的一部分，
+   * 打乱会把"以上都对"变成错误表述，所以整题不洗牌。
+   */
+  const AMBIGUOUS_RE = /以上(的)?(均|都|全|说法|选项)?(正确|对|错|不对|错误|是)|^(均|都)(正确|不对|错误)|以上(均|都)不|无法确定|无法判断|全部正确|全部错误/;
+
+  function isAmbiguous(q) {
+    if (!q) return false;
+    if ((q.tags || []).some(t => /歧义/.test(String(t)))) return true;
+    if (q.type === 'card' || q.type === 'essay') return false;
+    return (q.options || []).some(o => AMBIGUOUS_RE.test(String(o.text || '')));
+  }
+
+  /**
+   * 打乱选项顺序，并把答案 key 重映射到新顺序上。
+   * 返回 { question, shuffled, skipped }；skipped 说明为什么没洗（ambiguous / no-options）。
+   */
+  function shuffleOptions(q, rand) {
+    if (!q || !Array.isArray(q.options) || q.options.length < 2) {
+      return { question: q, shuffled: false, skipped: 'no-options' };
+    }
+    if (isAmbiguous(q)) return { question: q, shuffled: false, skipped: 'ambiguous' };
+    const keys = q.options.map(o => o.key);
+    const order = shuffle(q.options, rand);
+    const same = order.every((o, i) => o === q.options[i]);
+    const options = order.map((o, i) => ({ key: keys[i], text: o.text }));
+    const answer = (q.answer || []).map(k => {
+      const pos = order.findIndex(o => o.key === k);
+      return pos >= 0 ? keys[pos] : k;
+    }).sort();
+    return {
+      question: Object.assign({}, q, { options: options, answer: answer, optionsShuffled: true }),
+      shuffled: !same,
+      skipped: ''
+    };
+  }
+
+  /**
+   * 模考分析：分科目 / 分章节得分、超时题、与目标分的差距。
+   * @param {object} record 考试成绩记录（detail 里可选 ms）
+   * @param {Array} questions 题库
+   * @param {object} opts {targetScore}
+   */
+  function examAnalysis(record, questions, opts) {
+    const r = record || {};
+    const o = opts || {};
+    const qmap = new Map((questions || []).map(q => [q.id, q]));
+    const detail = Array.isArray(r.detail) ? r.detail : [];
+    const target = Number(o.targetScore || r.targetScore || TARGET_SCORE_DEFAULT) || TARGET_SCORE_DEFAULT;
+    const count = detail.length;
+    const avgSec = count ? Math.round((r.usedSec || 0) / count) : 0;
+    const slowThreshold = Math.max(SLOW_MIN_SEC, Math.min(SLOW_MAX_SEC, avgSec * SLOW_FACTOR));
+
+    const byChapter = {};
+    const slow = [];
+    const blank = [];
+    detail.forEach(d => {
+      const q = qmap.get(d.qid);
+      if (!q) return;
+      const key = q.subject + '|' + q.chapter;
+      if (!byChapter[key]) byChapter[key] = { subject: q.subject, chapter: q.chapter, score: 0, max: 0, right: 0, count: 0 };
+      const c = byChapter[key];
+      c.score += Number(d.gained || 0);
+      c.max += Number(d.score || 0);
+      c.count += 1;
+      if (d.status === 'correct') c.right += 1;
+      if (d.status === 'blank') blank.push({ qid: q.id, subject: q.subject, score: d.score });
+      const ms = Number(d.ms || 0);
+      if (ms > 0 && ms / 1000 > slowThreshold) {
+        slow.push({ qid: q.id, subject: q.subject, chapter: q.chapter, sec: Math.round(ms / 1000), ratio: Math.round((ms / 1000 / Math.max(1, avgSec)) * 10) / 10, status: d.status });
+      }
+    });
+
+    const chapters = Object.keys(byChapter).map(k => byChapter[k]).map(c => Object.assign(c, {
+      rate: c.max ? c.score / c.max : 0,
+      gap: Math.round((c.max ? c.max * (1 - c.score / c.max) : 0) * 10) / 10
+    })).sort((a, b) => b.gap - a.gap || b.max - a.max);
+
+    slow.sort((a, b) => b.sec - a.sec);
+
+    const total = Number(r.totalScore || 0);
+    const max = Number(r.maxScore || 0);
+    const diff = total - target;
+    return {
+      byChapter: chapters,
+      slow: slow.slice(0, 10),
+      slowThreshold: slowThreshold,
+      blank: blank,
+      avgSec: avgSec,
+      target: {
+        score: target,
+        total: total,
+        diff: Math.round(diff * 10) / 10,
+        reached: diff >= 0,
+        rate: max ? total / max : 0,
+        needRate: max ? Math.min(1, target / max) : 0
+      }
+    };
+  }
+
   /** 掌握度建议值：给用户一个直观的"掌握率" */
   function masteryRate(state) {
     const s = ensureState(state);
@@ -1089,6 +1200,7 @@
     applySignal, setReason, markMastered, dueDiff, reviewQueue, chapterStats, pickSupplement, reasonStats,
     AI_PROVIDERS, AI_PROVIDER_MAP, AI_MODES, AI_MODE_MAP, AI_SYSTEM_PROMPT,
     aiClip, questionToText, buildAiMessages, normalizeAiConfig, checkAiConfig,
-    aiRequestBody, parseAiResponse, cleanAiText
+    aiRequestBody, parseAiResponse, cleanAiText,
+    TARGET_SCORE_DEFAULT, SLOW_FACTOR, SLOW_MIN_SEC, SLOW_MAX_SEC, isAmbiguous, shuffleOptions, examAnalysis
   };
 });
