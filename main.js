@@ -35,6 +35,20 @@ function copyDefaults() {
     const dst = path.join(BANK_DIR, f);
     if (!fs.existsSync(dst)) fs.copyFileSync(path.join(def, f), dst);
   });
+  // 题图（真卷的图片）也要一起铺过去，否则第一次装完题干图片全裂
+  const srcImg = path.join(def, 'images');
+  if (fs.existsSync(srcImg)) {
+    const copyDir = (from, to) => {
+      fs.mkdirSync(to, { recursive: true });
+      fs.readdirSync(from, { withFileTypes: true }).forEach((e) => {
+        const a = path.join(from, e.name);
+        const b = path.join(to, e.name);
+        if (e.isDirectory()) copyDir(a, b);
+        else if (!fs.existsSync(b)) fs.copyFileSync(a, b);
+      });
+    };
+    try { copyDir(srcImg, path.join(BANK_DIR, 'images')); } catch (e) { }
+  }
 }
 
 function initDirs() {

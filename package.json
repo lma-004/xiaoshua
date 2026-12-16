@@ -1,9 +1,9 @@
 {
   "name": "kaoyan-408-quiz",
   "version": "1.0.0",
-  "description": "考研408刷题桌面程序（骨架版）：章节练习 / 错题本 / 收藏 / 模拟考试 / 数据统计 / 题库导入",
+  "description": "考研408刷题桌面程序：章节练习 / 今日复习 / 错题本 / 收藏 / 模拟考试 / 学习统计 / AI 小助手 / 题库导入",
   "main": "main.js",
-  "author": "your name",
+  "author": "408 Quiz",
   "license": "MIT",
   "private": true,
   "scripts": {
@@ -13,12 +13,16 @@
     "test": "node tests/core.test.js"
   },
   "devDependencies": {
-    "electron": "45.7.0"
+    "electron": "45.7.0",
+    "electron-builder": "^25.1.8"
   },
   "build": {
     "appId": "com.kaoyan.quiz408",
     "productName": "408刷题",
-    "directories": { "output": "release" },
+    "directories": {
+      "output": "release"
+    },
+    "electronDist": "node_modules/electron/dist",
     "files": [
       "main.js",
       "preload.js",
@@ -27,7 +31,21 @@
       "模板/**/*",
       "使用说明.md"
     ],
-    "win": { "target": ["nsis"] },
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "408刷题-${version}-win-x64.exe",
+      "requestExecutionLevel": "user"
+    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
