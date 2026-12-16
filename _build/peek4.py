@@ -1,0 +1,10 @@
+import re
+s = open(r'C:\Users\28911\Documents\408刷题\_build\raw\2010.md', encoding='utf-8').read()
+i = s.find('3. ')
+j = s.find('4. ', i)
+print('=== 2010 Q3 ===')
+print(s[i:j][:900])
+s2 = open(r'C:\Users\28911\Documents\408刷题\_build\raw\2017.md', encoding='utf-8').read()
+k = s2.find('8. ')
+print('=== 2017 Q8 ===')
+print(s2[k:k+900])

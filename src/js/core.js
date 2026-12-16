@@ -1,0 +1,566 @@
+/* core.js —— 纯逻辑层（无 DOM、无 fs 依赖）
+ * 负责：题库解析与校验、组卷、判分、统计聚合
+ * 浏览器中挂载为 window.Core；Node 中可 require（供主进程与单元测试使用）
+ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.Core = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  /* ---------------- 常量 ---------------- */
+
+  const SUBJECTS = [
+    { name: '数据结构', code: 'DS', color: '#2f6fed', score: 45, objective: 11 },
+    { name: '计算机组成原理', code: 'CO', color: '#8b5cf6', score: 45, objective: 11 },
+    { name: '操作系统', code: 'OS', color: '#0ea5a5', score: 35, objective: 10 },
+    { name: '计算机网络', code: 'CN', color: '#f59e0b', score: 25, objective: 8 }
+  ];
+  const SUBJECT_NAMES = SUBJECTS.map(s => s.name);
+  const TYPE_LABELS = { single: '单项选择', multiple: '多项选择', essay: '综合应用' };
+
+  /* ---------------- 通用工具 ---------------- */
+
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  /** 本地日期 YYYY-MM-DD，offset 为天数偏移 */
+  function dateStr(d, offset) {
+    const x = new Date(d ? d.getTime() : Date.now());
+    if (offset) x.setDate(x.getDate() + offset);
+    return x.getFullYear() + '-' + pad(x.getMonth() + 1) + '-' + pad(x.getDate());
+  }
+  function nowISO() { return new Date().toISOString(); }
+
+  /** FNV-1a 32bit，用于生成稳定题目 ID（同一题干重复导入仍是同一题） */
+  function hash(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+    }
+    return ('0000000' + h.toString(36)).slice(-7);
+  }
+
+  function shuffle(arr, rnd) {
+    const a = arr.slice();
+    const r = rnd || Math.random;
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(r() * (i + 1));
+      const t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  }
+
+  function subjectMeta(name) {
+    return SUBJECTS.find(s => s.name === name) || { name: name || '未分类', code: 'XX', color: '#94a3b8', score: 0, objective: 0 };
+  }
+
+  /** 题型归一化：兼容中文与英文写法 */
+  function normalizeType(t) {
+    const s = String(t || '').trim().toLowerCase();
+    if (!s) return 'single';
+    if (/多选|多项|multi/.test(s)) return 'multiple';
+    if (/主观|综合|大题|简答|essay|计算|算法/.test(s)) return 'essay';
+    return 'single';
+  }
+
+  /** 选项归一化：支持 ["文本"] / [{key,text}] / {A:"文本"} */
+  function normalizeOptions(raw) {
+    if (!raw) return [];
+    if (Array.isArray(raw)) {
+      return raw.map((o, i) => {
+        if (o && typeof o === 'object') {
+          const key = String(o.key || o.label || String.fromCharCode(65 + i)).trim().toUpperCase();
+          return { key: key, text: String(o.text || o.value || o.content || '').trim() };
+        }
+        return { key: String.fromCharCode(65 + i), text: String(o == null ? '' : o).trim() };
+      }).filter(o => o.text !== '');
+    }
+    if (typeof raw === 'object') {
+      return Object.keys(raw).map(k => ({ key: String(k).trim().toUpperCase(), text: String(raw[k]).trim() }))
+        .filter(o => o.text !== '');
+    }
+    return [];
+  }
+
+  /** 答案归一化：返回 {answer:['A'], answerText:''} */
+  function normalizeAnswer(raw) {
+    if (raw == null) return { answer: [], answerText: '' };
+    if (Array.isArray(raw)) {
+      const arr = raw.map(x => String(x).trim().toUpperCase()).filter(Boolean);
+      return { answer: arr, answerText: arr.join('') };
+    }
+    const s = String(raw).trim();
+    if (/^[A-Fa-f]([,，\s]*[A-Fa-f])*$/.test(s)) {
+      const arr = s.toUpperCase().replace(/[,，\s]/g, '').split('');
+      return { answer: arr, answerText: arr.join('') };
+    }
+    return { answer: [], answerText: s };
+  }
+
+  /**
+   * 单题校验与归一化
+   * @returns {{question:Object|null, errors:string[]}}
+   */
+  function normalizeQuestion(raw, ctx) {
+    const errors = [];
+    const src = raw || {};
+    const stem = String(src.stem || src.question || src.title || src['题干'] || '').trim();
+    const subjectRaw = String(src.subject || src['科目'] || (ctx && ctx.subject) || '').trim();
+    const subject = SUBJECT_NAMES.includes(subjectRaw) ? subjectRaw : (subjectRaw || '未分类');
+    const chapter = String(src.chapter || src['章节'] || src.knowledge || '未分章').trim();
+    const type = normalizeType(src.type || src['题型']);
+    const options = normalizeOptions(src.options || src['选项']);
+    const ans = normalizeAnswer(src.answer != null ? src.answer : src['答案']);
+    // 已归一化过的题目（answer 为空数组）要靠 answerText 还原，保证重复处理幂等
+    const answerText = String(src.answerText || '').trim() || ans.answerText;
+    const explanation = String(src.explanation || src.analyze || src['解析'] || '').trim();
+    const difficulty = Math.min(3, Math.max(1, parseInt(src.difficulty || src['难度'] || 2, 10) || 2));
+    const score = Number(src.score || src['分值']) > 0 ? Number(src.score || src['分值']) : (type === 'essay' ? 10 : 2);
+    const tags = Array.isArray(src.tags)
+      ? src.tags.map(String)
+      : String(src.tags || src['标签'] || '').split(/[,，;；\s]+/).filter(Boolean);
+
+    if (!stem) errors.push('缺少题干');
+
+    let answer = ans.answer;
+    if (type === 'essay') {
+      answer = [];
+      if (!answerText) errors.push('主观题缺少参考答案');
+    } else {
+      if (options.length < 2) errors.push('选择题至少需要 2 个选项');
+      if (!ans.answer.length) errors.push('缺少正确答案');
+      else {
+        const keys = options.map(o => o.key);
+        const bad = ans.answer.filter(k => !keys.includes(k));
+        if (bad.length) errors.push('答案 ' + bad.join('') + ' 不在选项范围内');
+        if (type === 'single' && ans.answer.length > 1) errors.push('单选题答案只能有一个');
+      }
+    }
+
+    const id = String(src.id || '').trim() || (subjectMeta(subject).code + '-' + hash(subject + '|' + chapter + '|' + stem));
+
+    const images = Array.isArray(src.images)
+      ? src.images.map(String).filter(Boolean)
+      : (src.image ? [String(src.image)] : []);
+
+    const question = {
+      id: id,
+      subject: subject,
+      chapter: chapter,
+      type: type,
+      stem: stem,
+      images: images,
+      options: type === 'essay' ? [] : options,
+      answer: answer,
+      answerText: answerText,
+      explanation: explanation,
+      difficulty: difficulty,
+      score: score,
+      tags: tags
+    };
+    return { question: errors.length ? null : question, errors: errors, partial: question };
+  }
+
+  /* ---------------- CSV / JSON 解析 ---------------- */
+
+  /** 解析 CSV 文本为二维数组（支持引号包裹、双引号转义、字段内换行、BOM） */
+  function parseCSV(text) {
+    let s = String(text || '').replace(/^\uFEFF/, '');
+    const rows = [];
+    let row = [], field = '', inQuotes = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (inQuotes) {
+        if (c === '"') {
+          if (s[i + 1] === '"') { field += '"'; i++; }
+          else inQuotes = false;
+        } else field += c;
+      } else if (c === '"') {
+        inQuotes = true;
+      } else if (c === ',') {
+        row.push(field); field = '';
+      } else if (c === '\n' || c === '\r') {
+        if (c === '\r' && s[i + 1] === '\n') i++;
+        row.push(field); field = '';
+        rows.push(row); row = [];
+      } else field += c;
+    }
+    row.push(field);
+    rows.push(row);
+    return rows.filter(r => r.some(v => String(v).trim() !== ''));
+  }
+
+  const CSV_ALIAS = {
+    subject: ['科目', '学科', 'subject'],
+    chapter: ['章节', '章', '知识点', 'chapter'],
+    type: ['题型', '类型', 'type'],
+    stem: ['题干', '题目', '内容', 'stem', 'question'],
+    answer: ['答案', '正确答案', 'answer'],
+    explanation: ['解析', '答案解析', 'explanation'],
+    difficulty: ['难度', 'difficulty'],
+    score: ['分值', '分数', 'score'],
+    tags: ['标签', '考点', 'tags'],
+    id: ['编号', '题号', 'id']
+  };
+
+  function csvToQuestions(text) {
+    const rows = parseCSV(text);
+    if (!rows.length) return { questions: [], errors: ['文件为空'] };
+    const header = rows[0].map(h => String(h).trim());
+    const idx = {};
+    Object.keys(CSV_ALIAS).forEach(k => {
+      const i = header.findIndex(h => CSV_ALIAS[k].some(a => h.toLowerCase() === a.toLowerCase()));
+      if (i >= 0) idx[k] = i;
+    });
+    // 选项列：选项A / A / optionA
+    const optIdx = [];
+    header.forEach((h, i) => {
+      const m = h.match(/^(?:选项|option)?\s*([A-Fa-f])$/i);
+      if (m) optIdx.push({ key: m[1].toUpperCase(), i: i });
+    });
+    if (idx.stem == null) return { questions: [], errors: ['表头缺少「题干」列，请先下载模板对照格式'] };
+
+    const questions = [], errors = [];
+    for (let r = 1; r < rows.length; r++) {
+      const row = rows[r];
+      const get = k => (idx[k] != null ? String(row[idx[k]] || '').trim() : '');
+      const options = optIdx
+        .filter(o => String(row[o.i] || '').trim() !== '')
+        .map(o => ({ key: o.key, text: String(row[o.i]).trim() }));
+      const raw = {
+        id: get('id'), subject: get('subject'), chapter: get('chapter'), type: get('type'),
+        stem: get('stem'), options: options, answer: get('answer'),
+        explanation: get('explanation'), difficulty: get('difficulty'),
+        score: get('score'), tags: get('tags')
+      };
+      const res = normalizeQuestion(raw);
+      if (res.question) questions.push(res.question);
+      else errors.push('第 ' + (r + 1) + ' 行：' + res.errors.join('；') + (raw.stem ? '（' + raw.stem.slice(0, 18) + '…）' : ''));
+    }
+    return { questions: questions, errors: errors };
+  }
+
+  /**
+   * 解析题库文本（自动识别 JSON / CSV）
+   * JSON 支持：数组、{questions:[]}、{data:[]}、{科目名:[...]} 四种写法
+   */
+  function parseBankText(text) {
+    const s = String(text || '').trim();
+    if (!s) return { questions: [], errors: ['内容为空'] };
+    if (s[0] === '{' || s[0] === '[') {
+      let data;
+      try { data = JSON.parse(s); }
+      catch (e) { return { questions: [], errors: ['JSON 格式错误：' + e.message] }; }
+      let list = [];
+      if (Array.isArray(data)) list = data;
+      else if (Array.isArray(data.questions)) list = data.questions;
+      else if (Array.isArray(data.data)) list = data.data;
+      else list = Object.keys(data).filter(k => Array.isArray(data[k])).flatMap(k => data[k].map(q => Object.assign({ subject: k }, q)));
+      if (!list.length) return { questions: [], errors: ['没有在 JSON 中找到题目数组'] };
+      const questions = [], errors = [];
+      list.forEach((raw, i) => {
+        const res = normalizeQuestion(raw);
+        if (res.question) questions.push(res.question);
+        else errors.push('第 ' + (i + 1) + ' 题：' + res.errors.join('；'));
+      });
+      return { questions: questions, errors: errors };
+    }
+    return csvToQuestions(s);
+  }
+
+  /* ---------------- 组卷 ---------------- */
+
+  /**
+   * 练习组卷：按科目 + 章节 + 数量抽题
+   * @param {Array} all 全部题目
+   * @param {Object} opt {subjects:[], chapters:[], count, order:'random'|'sequence', types:[]}
+   */
+  function pickQuestions(all, opt) {
+    const o = opt || {};
+    let pool = all.filter(q => {
+      if (o.subjects && o.subjects.length && !o.subjects.includes(q.subject)) return false;
+      if (o.chapters && o.chapters.length &&
+        !o.chapters.includes(q.chapter) && !o.chapters.includes(q.subject + '|' + q.chapter)) return false;
+      if (o.types && o.types.length && !o.types.includes(q.type)) return false;
+      if (o.excludeIds && o.excludeIds.includes(q.id)) return false;
+      return true;
+    });
+    if (o.order !== 'sequence') pool = shuffle(pool);
+    else pool = pool.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    const n = Math.max(1, parseInt(o.count, 10) || pool.length);
+    return pool.slice(0, Math.min(n, pool.length));
+  }
+
+  /**
+   * 模拟考试组卷：按 408 真题配比抽题
+   * @param {Array} all
+   * @param {Object} cfg {objectiveCount, ratio:{科目:题数}, includeEssay, essayPerSubject, objectiveScore}
+   */
+  function buildPaper(all, cfg) {
+    const c = Object.assign({
+      objectiveCount: 40,
+      ratio: { '数据结构': 11, '计算机组成原理': 11, '操作系统': 10, '计算机网络': 8 },
+      includeEssay: true,
+      essayRatio: { '数据结构': 2, '计算机组成原理': 2, '操作系统': 2, '计算机网络': 1 },
+      objectiveScore: 2,
+      shuffleOptions: true,
+      seed: null
+    }, cfg || {});
+
+    const rnd = c.seed == null ? Math.random : mulberry32(c.seed);
+    const warnings = [];
+    const objectivePool = all.filter(q => q.type === 'single' || q.type === 'multiple');
+    const essayPool = all.filter(q => q.type === 'essay');
+    const used = new Set();
+    const items = [];
+
+    const take = (pool, subject, n, type) => {
+      const cand = shuffle(pool.filter(q => q.subject === subject && !used.has(q.id)), rnd).slice(0, n);
+      cand.forEach(q => { used.add(q.id); items.push({ qid: q.id, score: type === 'essay' ? q.score : c.objectiveScore, type: q.type }); });
+      return cand.length;
+    };
+
+    let objectiveTotal = 0;
+    SUBJECT_NAMES.forEach(name => {
+      const want = c.ratio && c.ratio[name] != null ? Number(c.ratio[name]) : 0;
+      if (!want) return;
+      const got = take(objectivePool, name, want, 'single');
+      objectiveTotal += got;
+      if (got < want) warnings.push(name + ' 选择题不足：需要 ' + want + ' 题，实际 ' + got + ' 题');
+    });
+
+    // 客观题不足时用其余科目回填
+    if (objectiveTotal < c.objectiveCount) {
+      const rest = shuffle(objectivePool.filter(q => !used.has(q.id)), rnd);
+      const need = c.objectiveCount - objectiveTotal;
+      rest.slice(0, need).forEach(q => {
+        used.add(q.id);
+        items.push({ qid: q.id, score: c.objectiveScore, type: q.type });
+        objectiveTotal++;
+      });
+      if (objectiveTotal < c.objectiveCount) warnings.push('题库客观题总量不足，本次仅组出 ' + objectiveTotal + ' 道客观题');
+    }
+
+    if (c.includeEssay) {
+      SUBJECT_NAMES.forEach(name => {
+        const want = c.essayRatio && c.essayRatio[name] != null ? Number(c.essayRatio[name]) : 0;
+        if (!want) return;
+        const got = take(essayPool, name, want, 'essay');
+        if (got < want) warnings.push(name + ' 综合应用题不足：需要 ' + want + ' 题，实际 ' + got + ' 题');
+      });
+    }
+
+    // 排序：客观题在前（按科目顺序），主观题在后
+    const order = new Map(SUBJECT_NAMES.map((n, i) => [n, i]));
+    const qmap = new Map(all.map(q => [q.id, q]));
+    items.sort((x, y) => {
+      const a = qmap.get(x.qid), b = qmap.get(y.qid);
+      const ae = a.type === 'essay' ? 1 : 0, be = b.type === 'essay' ? 1 : 0;
+      if (ae !== be) return ae - be;
+      const as = order.get(a.subject) == null ? 9 : order.get(a.subject);
+      const bs = order.get(b.subject) == null ? 9 : order.get(b.subject);
+      return as - bs;
+    });
+
+    const maxScore = items.reduce((s, it) => s + it.score, 0);
+    return { items: items, maxScore: maxScore, warnings: warnings, config: c };
+  }
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /* ---------------- 判分 ---------------- */
+
+  /** 答案集合比较（多选必须完全一致） */
+  function sameSet(a, b) {
+    const x = (a || []).slice().map(String).sort().join('');
+    const y = (b || []).slice().map(String).sort().join('');
+    return x !== '' && x === y;
+  }
+
+  /**
+   * @param {Object} q 题目
+   * @param {Object} resp {choice:[], self:0|0.5|1, text:''} self 仅主观题
+   * @param {Number} fullScore
+   * @returns {{status:'correct'|'wrong'|'partial'|'blank', gained:number, full:number}}
+   */
+  function judge(q, resp, fullScore) {
+    const full = Number(fullScore || q.score || 2);
+    const r = resp || {};
+    if (q.type === 'essay') {
+      const self = r.self;
+      if (self == null) return { status: 'blank', gained: 0, full: full };
+      const s = Number(self);
+      return {
+        status: s >= 1 ? 'correct' : (s > 0 ? 'partial' : 'wrong'),
+        gained: Math.round(full * s * 100) / 100,
+        full: full
+      };
+    }
+    const picked = r.choice || [];
+    if (!picked.length) return { status: 'blank', gained: 0, full: full };
+    const ok = sameSet(picked, q.answer);
+    return { status: ok ? 'correct' : 'wrong', gained: ok ? full : 0, full: full };
+  }
+
+  /* ---------------- 统计聚合 ---------------- */
+
+  function ensureState(state) {
+    const s = state && typeof state === 'object' ? state : {};
+    s.version = s.version || 1;
+    s.createdAt = s.createdAt || nowISO();
+    s.settings = Object.assign({
+      dailyGoal: 30,
+      objectiveScore: 2,
+      instantFeedback: true,
+      examMinutes: 180
+    }, s.settings || {});
+    s.progress = s.progress || {};
+    s.wrong = s.wrong || {};
+    s.fav = s.fav || {};
+    s.daily = s.daily || {};
+    s.exams = Array.isArray(s.exams) ? s.exams : [];
+    return s;
+  }
+
+  /**
+   * 记录一次作答，返回更新后的 state（原地修改并返回）
+   */
+  function applyAnswer(state, q, resp, fullScore, at) {
+    const s = ensureState(state);
+    const day = dateStr(at ? new Date(at) : null);
+    const res = judge(q, resp, fullScore);
+
+    const p = s.progress[q.id] || { attempts: 0, correct: 0, wrong: 0, streak: 0, firstAt: nowISO() };
+    p.attempts += 1;
+    p.lastAt = at || nowISO();
+    p.lastStatus = res.status;
+    if (res.status === 'correct' || res.status === 'partial') {
+      p.correct += res.status === 'correct' ? 1 : 0;
+      p.streak = (p.streak || 0) + (res.status === 'correct' ? 1 : 0);
+    } else {
+      p.wrong += 1;
+      p.streak = 0;
+    }
+    p.subject = q.subject;
+    s.progress[q.id] = p;
+
+    if (res.status === 'wrong' || res.status === 'blank') {
+      if (q.type !== 'essay') {
+        const w = s.wrong[q.id] || { addedAt: at || nowISO(), wrongCount: 0, mastered: 0 };
+        w.wrongCount += 1;
+        w.lastAt = at || nowISO();
+        // 连续答对两次自动标记为已掌握
+        if (p.streak >= 2) w.mastered = 2;
+        s.wrong[q.id] = w;
+      }
+    } else if (s.wrong[q.id] && p.streak >= 2) {
+      s.wrong[q.id].mastered = 2;
+    }
+
+    const d = s.daily[day] || { count: 0, correct: 0, objective: 0 };
+    d.count += 1;
+    d.objective += q.type === 'essay' ? 0 : 1;
+    if (res.status === 'correct') d.correct += 1;
+    s.daily[day] = d;
+
+    return { state: s, result: res };
+  }
+
+  /** 汇总统计 */
+  function computeStats(state, questions) {
+    const s = ensureState(state);
+    const qmap = new Map((questions || []).map(q => [q.id, q]));
+    const answered = Object.keys(s.progress);
+
+    let attempts = 0, correct = 0;
+    const bySubject = {};
+    SUBJECT_NAMES.forEach(n => { bySubject[n] = { name: n, answered: 0, attempts: 0, correct: 0, total: 0 }; });
+    (questions || []).forEach(q => {
+      if (!bySubject[q.subject]) bySubject[q.subject] = { name: q.subject, answered: 0, attempts: 0, correct: 0, total: 0 };
+      bySubject[q.subject].total += 1;
+    });
+    answered.forEach(id => {
+      const p = s.progress[id];
+      const q = qmap.get(id);
+      const subj = (q && q.subject) || p.subject || '未分类';
+      if (!bySubject[subj]) bySubject[subj] = { name: subj, answered: 0, attempts: 0, correct: 0, total: 0 };
+      bySubject[subj].answered += 1;
+      bySubject[subj].attempts += p.attempts;
+      bySubject[subj].correct += p.correct;
+      attempts += p.attempts;
+      correct += p.correct;
+    });
+
+    const wrongIds = Object.keys(s.wrong);
+    const mastered = { 0: 0, 1: 0, 2: 0 };
+    wrongIds.forEach(id => {
+      const m = s.wrong[id].mastered || 0;
+      mastered[m] = (mastered[m] || 0) + 1;
+    });
+
+    const days = Object.keys(s.daily).sort();
+    let streak = 0;
+    const today = dateStr();
+    const cursor = new Date();
+    if (!s.daily[today]) cursor.setDate(cursor.getDate() - 1); // 今天还没刷，从昨天开始算连续
+    for (let i = 0; i < 400; i++) {
+      const k = dateStr(cursor);
+      if (s.daily[k] && s.daily[k].count > 0) { streak++; cursor.setDate(cursor.getDate() - 1); }
+      else break;
+    }
+
+    const last14 = [];
+    for (let i = 13; i >= 0; i--) {
+      const k = dateStr(new Date(), -i);
+      last14.push({ date: k, count: (s.daily[k] && s.daily[k].count) || 0, correct: (s.daily[k] && s.daily[k].correct) || 0 });
+    }
+
+    const examScores = s.exams.filter(e => e.finishedAt).map(e => ({ id: e.id, at: e.finishedAt, score: e.totalScore, max: e.maxScore }));
+
+    return {
+      totalQuestions: (questions || []).length,
+      answeredUnique: answered.length,
+      attempts: attempts,
+      correct: correct,
+      accuracy: attempts ? correct / attempts : 0,
+      coverRate: (questions || []).length ? answered.length / (questions || []).length : 0,
+      bySubject: Object.keys(bySubject).map(k => bySubject[k]),
+      wrongCount: wrongIds.length,
+      mastered: mastered,
+      favCount: Object.keys(s.fav).length,
+      todayCount: (s.daily[today] && s.daily[today].count) || 0,
+      todayCorrect: (s.daily[today] && s.daily[today].correct) || 0,
+      goal: s.settings.dailyGoal || 30,
+      streak: streak,
+      activeDays: days.length,
+      last14: last14,
+      exams: examScores
+    };
+  }
+
+  /** 掌握度建议值：给用户一个直观的"掌握率" */
+  function masteryRate(state) {
+    const s = ensureState(state);
+    const ids = Object.keys(s.wrong);
+    if (!ids.length) return 1;
+    const done = ids.filter(id => (s.wrong[id].mastered || 0) === 2).length;
+    return done / ids.length;
+  }
+
+  return {
+    SUBJECTS, SUBJECT_NAMES, TYPE_LABELS,
+    dateStr, nowISO, hash, shuffle, subjectMeta, normalizeType,
+    normalizeOptions, normalizeAnswer, normalizeQuestion,
+    parseCSV, csvToQuestions, parseBankText,
+    pickQuestions, buildPaper, judge, sameSet,
+    ensureState, applyAnswer, computeStats, masteryRate, mulberry32
+  };
+});

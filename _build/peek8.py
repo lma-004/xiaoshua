@@ -1,0 +1,8 @@
+s = open(r'C:\Users\28911\Documents\408刷题\_build\raw\2019.md', encoding='utf-8').read()
+i = s.find('下列程序段的时间复杂度')
+print('=== 2019 Q1 raw ===')
+print(repr(s[i-120:i+420]))
+t = open(r'C:\Users\28911\Documents\408刷题\_build\raw\2016.md', encoding='utf-8').read()
+j = t.find('在有n(n>1000)个元素')
+print('=== 2016 Q9 raw ===')
+print(repr(t[j:j+520]))

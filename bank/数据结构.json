@@ -1,0 +1,76 @@
+{
+  "subject": "数据结构",
+  "note": "示例题库（可整份删除）：用于演示格式与功能，正式刷题请导入自己的题目。",
+  "questions": [
+    {
+      "subject": "数据结构",
+      "chapter": "线性表",
+      "type": "single",
+      "difficulty": 1,
+      "stem": "在长度为 n 的顺序表中删除第 i 个元素（1≤i≤n）时，需要向前移动的元素个数是（　）。",
+      "options": ["n-i", "n-i+1", "n-i-1", "i"],
+      "answer": "A",
+      "explanation": "删除第 i 个元素后，其后的第 i+1 至第 n 个元素都要前移一位，共 n-i 个元素。插入第 i 个位置时则是移动 n-i+1 个，注意区分。"
+    },
+    {
+      "subject": "数据结构",
+      "chapter": "栈和队列",
+      "type": "single",
+      "difficulty": 2,
+      "stem": "循环队列存放在数组 A[0..MaxSize-1] 中，front 指向队头元素，rear 指向队尾元素的下一个位置。若采用“牺牲一个存储单元”的方式区分队空与队满，则队满的条件是（　）。",
+      "options": ["(rear+1)%MaxSize==front", "rear==front", "(front+1)%MaxSize==rear", "rear-front==MaxSize"],
+      "answer": "A",
+      "explanation": "牺牲一个单元时：队空条件是 rear==front；队满条件为 (rear+1)%MaxSize==front；队列中元素个数为 (rear-front+MaxSize)%MaxSize。"
+    },
+    {
+      "subject": "数据结构",
+      "chapter": "树与二叉树",
+      "type": "single",
+      "difficulty": 2,
+      "stem": "具有 n 个结点的完全二叉树的高度（层数）为（　）。",
+      "options": ["⌊log₂n⌋+1", "⌈log₂n⌉", "⌊log₂n⌋", "⌈log₂n⌉+1"],
+      "answer": "A",
+      "explanation": "完全二叉树高度 h 满足 2^(h-1) ≤ n < 2^h，解得 h = ⌊log₂n⌋+1。取 n=3 验证：高度为 2，只有 A 正确。"
+    },
+    {
+      "subject": "数据结构",
+      "chapter": "内部排序",
+      "type": "single",
+      "difficulty": 2,
+      "stem": "快速排序在下列哪种情况下时间复杂度最差，退化为 O(n²)（　）。",
+      "options": ["待排序列基本有序且每次都取第一个元素作为枢轴", "待排序列完全随机", "采用三数取中法选枢轴", "数据规模很小"],
+      "answer": "A",
+      "explanation": "固定取首（或尾）元素作枢轴、而序列本身基本有序时，每次划分极不均衡（一侧为空），递归深度达 n，比较次数约 n²/2。三数取中、随机化枢轴可缓解。"
+    },
+    {
+      "subject": "数据结构",
+      "chapter": "图",
+      "type": "single",
+      "difficulty": 2,
+      "stem": "对含 n 个顶点、e 条边的有向图进行拓扑排序，采用邻接表存储，其时间复杂度为（　）。",
+      "options": ["O(n)", "O(e)", "O(n+e)", "O(n·e)"],
+      "answer": "C",
+      "explanation": "拓扑排序中每个顶点入度减 1、每条边被访问一次，总代价 O(n+e)。若用邻接矩阵则为 O(n²)。"
+    },
+    {
+      "subject": "数据结构",
+      "chapter": "内部排序",
+      "type": "single",
+      "difficulty": 1,
+      "stem": "下列排序算法中，属于稳定排序的是（　）。",
+      "options": ["希尔排序", "快速排序", "归并排序", "堆排序"],
+      "answer": "C",
+      "explanation": "稳定的：直接插入、冒泡、归并、基数排序。不稳定的：希尔、快速、简单选择、堆排序。记忆口诀“快些选堆”不稳定。"
+    },
+    {
+      "subject": "数据结构",
+      "chapter": "线性表",
+      "type": "essay",
+      "difficulty": 3,
+      "score": 13,
+      "stem": "设单链表带头结点，设计一个算法删除表中所有值为 x 的结点。要求：（1）说明算法思想；（2）用 C/C++ 写出算法；（3）分析时间复杂度与空间复杂度。",
+      "answer": "（1）算法思想：用指针 p 从首元结点开始扫描，pre 始终指向 p 的前驱。若 p->data == x，则删除 p 并让 p 后移；否则 pre 与 p 同时后移。\n（2）参考代码：\nvoid Del_X(LinkList &L, ElemType x){\n    LNode *p = L->next, *pre = L, *q;\n    while(p != NULL){\n        if(p->data == x){ q = p; p = p->next; pre->next = p; free(q); }\n        else { pre = p; p = p->next; }\n    }\n}\n（3）时间复杂度 O(n)（每个结点最多访问一次）；空间复杂度 O(1)（仅用常数个辅助指针）。\n常见失分点：忘记处理释放结点、把 pre 的更新写在 if 分支外导致断链。",
+      "explanation": "考点：单链表删除操作与指针操作顺序。评分点：思想（3分）、代码正确性（7分）、复杂度分析（3分）。"
+    }
+  ]
+}

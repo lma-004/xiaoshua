@@ -1,0 +1,31 @@
+const { cdp } = require('./cdp');
+const fs = require('fs');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+(async () => {
+  const { ev, send, ws } = await cdp();
+  const errs = [];
+  ws.addEventListener('message', e => { const m = JSON.parse(e.data); if (m.method === 'Runtime.exceptionThrown') errs.push((m.params.exceptionDetails.exception && m.params.exceptionDetails.exception.description || '').slice(0, 160)); });
+  await send('Runtime.enable');
+  const shot = async name => { const r = await send('Page.captureScreenshot', { format: 'png' }); const p = process.env.TEMP + '\\' + name; fs.writeFileSync(p, Buffer.from(r.result.data, 'base64')); return p; };
+  const out = {};
+  await ev(`document.querySelector('[data-route="practice"]').click()`);
+  await sleep(500);
+  await ev(`(()=>{const y=[...document.querySelectorAll('[data-act="set-year"]')].find(e=>e.dataset.value==='2020'); if(y)y.click(); const o=[...document.querySelectorAll('[data-act="set-order"]')].find(e=>e.dataset.value==='sequence'); if(o)o.click(); const all=document.querySelector('[data-act="set-count"][data-value="0"]'); if(all)all.click(); return 1})()`);
+  await sleep(400);
+  await ev(`document.querySelector('[data-act="start-practice"]').click()`);
+  await sleep(900);
+  await ev(`document.querySelector('[data-act="goto-q"][data-i="1"]').click()`);
+  await sleep(400);
+  await ev(`(()=>{const o=document.querySelectorAll('.opt')[3]; if(o)o.click(); return 1})()`);
+  await sleep(300);
+  await ev(`(()=>{const b=[...document.querySelectorAll('[data-act],button')].find(e=>/提交答案/.test(e.innerText)); if(b)b.click(); return !!b})()`);
+  await sleep(900);
+  // 回到第 2 题看解析
+  await ev(`document.querySelector('[data-act="goto-q"][data-i="1"]').click()`);
+  await sleep(700);
+  out.q2 = await ev(`(()=>{const e=document.querySelector('.explain'); return {hasExplain:!!e, tables:document.querySelectorAll('.explain .md-table').length, rows:document.querySelectorAll('.explain .md-table tr').length, text:(e?e.innerText:'').replace(/\\s+/g,' ').slice(0,90)}})()`);
+  out.shot = await shot('md-table.png');
+  out.errs = errs.slice(0, 2);
+  console.log(JSON.stringify(out, null, 2));
+  ws.close();
+})();

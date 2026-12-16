@@ -1,0 +1,28 @@
+const { cdp } = require('./cdp');
+const fs = require('fs');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+(async () => {
+  const { ev, send, ws } = await cdp();
+  const shot = async name => { const r = await send('Page.captureScreenshot', { format: 'png' }); const p = process.env.TEMP + '\\' + name; fs.writeFileSync(p, Buffer.from(r.result.data, 'base64')); return p; };
+  const out = {};
+  out.home = await shot('s-home.png');
+  out.homeText = await ev(`document.querySelector('main').innerText.replace(/\\s+/g,' ').slice(0,120)`);
+  await ev(`document.querySelector('[data-route="practice"]').click()`);
+  await sleep(600);
+  await ev(`(()=>{const c=[...document.querySelectorAll('[data-act="set-year"]')].find(e=>e.dataset.value==='2021'); if(c)c.click(); const all=document.querySelector('[data-act="set-count"][data-value="0"]'); if(all)all.click(); return 1})()`);
+  await sleep(400);
+  out.setup = await shot('s-practice.png');
+  expect = await ev(`document.querySelector('main').innerText.match(/匹配到[^\\n]*/)[0]`);
+  out.matched = expect;
+  await ev(`document.querySelector('[data-act="start-practice"]').click()`);
+  await sleep(900);
+  out.q = await ev(`document.querySelector('main').innerText.split('\\n').slice(0,2).join(' / ') + ' | imgs=' + document.querySelectorAll('.q-img').length`);
+  out.session = await shot('s-session.png');
+  await ev(`(()=>{const b=[...document.querySelectorAll('[data-act]')].find(e=>/结束练习/.test(e.innerText)); if(b)b.click(); return 1})()`);
+  await sleep(400);
+  await ev(`document.querySelector('[data-route="exam"]').click()`);
+  await sleep(500);
+  out.examSetup = await shot('s-exam.png');
+  console.log(JSON.stringify(out, null, 2));
+  ws.close();
+})();
