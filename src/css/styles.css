@@ -383,6 +383,28 @@ table.tbl td.num, table.tbl th.num { text-align: right; font-variant-numeric: ta
 .opt .q-img { max-height: 190px; margin: 4px 0 0; padding: 4px; }
 .opt span:last-child { display: block; }
 
+/* ===== 批次 1：复习闭环 ===== */
+.week-dots {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+.week-dots .wd { text-align: center; }
+.week-dots .wd-bar {
+  height: 46px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+.week-dots .wd-bar i { display: block; width: 100%; background: var(--accent); border-radius: 4px; min-height: 3px; }
+.week-dots .wd-n { font-size: 11.5px; color: var(--text-2); margin-top: 4px; font-variant-numeric: tabular-nums; min-height: 14px; }
+.week-dots .wd-l { font-size: 10.5px; color: var(--muted); }
+
+.chip-sm { padding: 2px 8px; font-size: 11.5px; }
+
 /* ===== Markdown 正文排版 ===== */
 .md-h { margin: 14px 0 6px; font-size: 14px; font-weight: 700; color: var(--text); }
 h3.md-h { font-size: 15px; }

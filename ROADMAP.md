@@ -56,14 +56,17 @@
 6. 实现文件：`src/css/tokens.css`、`src/css/theme-picker.css`、`src/js/theme.js`（在 `app.js` 前引入）
 7. 核验脚本：`tools/theme-shots.js` → `tools/shots/*.png`（四主题 + 版式 + 字号 + 真实点击链路）
 
-## 批次 1 · 复习闭环
+## 批次 1 · 复习闭环（已完成）
 
-1. 盒子模型排程：1 / 2 / 4 / 7 / 15 / 30 天，答对升层、答错回退第一层
-2. 手动信号：太难 / 太简单
-3. 已掌握 30 天抽查（可关）
-4. 首页「今天该复习 N 题」+ 逾期分组
-5. 错因标签：概念混淆 / 计算失误 / 记忆偏差 / 审题错 / 没学过
-6. 薄弱章节 × 分值权重榜单 + 一键补 20 题
+1. 盒子模型排程：1 / 2 / 4 / 7 / 15 / 30 天，答对升层、答错回退第一层（`nextDue` / `applyAnswer`）
+2. 手动信号：太难（退一层）/ 太简单（升一层），记 `lastSignal`
+3. 已掌握 30 天抽查（`CHECK_INTERVAL = 30`，设置页可关；抽查答错撤销已掌握）
+4. 首页「今天该复习 N 题」通告条 + 复习页三档分组（逾期 / 今天到期 / 本周稍后）+ 未来 7 天柱状点阵
+5. 错因标签：概念混淆 / 计算失误 / 记忆偏差 / 审题不清 / 完全没学（再点取消）+ 统计页错因分布
+6. 薄弱章节 × 分值权重榜单（缺口分 = 章节总分值 × (1 − 正确率)）+ 一键补 20 题
+7. 错题本重写：错因筛选 chips、每行错因、下次复习日期、重做
+8. 实现文件：`src/js/core.js`（`applySignal` / `setReason` / `markMastered` / `reviewQueue` / `chapterStats` / `pickSupplement` / `reasonStats`）、`src/js/app.js`（`viewReview` / `reviewBanner` / `weakCard` / `reasonCard`）、`src/css/styles.css`（`.week-dots` / `.chip-sm`）、`tests/review.test.js`（16 项）
+9. 核验脚本：`tools/review-shots.js` → `tools/shots/b1-0*.png`（首页通告条 / 复习页 / 错因 / 信号 / 错题本筛选 / 薄弱章节 / 设置开关 / 补 20 题）
 
 ## 批次 2 · AI 小助手
 

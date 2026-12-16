@@ -24,6 +24,17 @@
   };
   /** 盒子模型复习间隔（天）；mastery 为层数，答错回退到 0 */
   const BOX_INTERVALS = [1, 2, 4, 7, 15, 30];
+  /** 已掌握抽查间隔（天） */
+  const CHECK_INTERVAL = 30;
+  /** 错因标签（批次 1） */
+  const REASONS = [
+    { key: 'concept', label: '概念混淆' },
+    { key: 'calc', label: '计算失误' },
+    { key: 'memory', label: '记忆偏差' },
+    { key: 'read', label: '审题不清' },
+    { key: 'never', label: '完全没学' }
+  ];
+  const REASON_LABEL = REASONS.reduce((o, r) => (o[r.key] = r.label, o), {});
   const SCHEMA_VERSION = 2;
   const DEFAULT_SCENE = 'kaoyan';
   const DEFAULT_BANK = 'default';
@@ -444,7 +455,8 @@
       dailyGoal: 30,
       objectiveScore: 2,
       instantFeedback: true,
-      examMinutes: 180
+      examMinutes: 180,
+      reviewCheck: true
     }, s.settings || {});
     s.progress = s.progress || {};
     s.wrong = s.wrong || {};
@@ -544,10 +556,21 @@
     if (p.firstCorrect == null) p.firstCorrect = res.status === 'correct';
 
     // 熟练度：答对升一层、答错回到第一层；据此排下次复习
-    p.mastery = res.status === 'correct'
+    const okAnswer = res.status === 'correct' || res.status === 'partial';
+    p.mastery = okAnswer
       ? Math.min(BOX_INTERVALS.length - 1, (p.mastery || 0) + 1)
       : 0;
     p.due = nextDue(p.mastery, ts);
+    p.check = false;
+
+    // 已掌握（连对两次）→ 30 天后抽查一次；抽查答对再顺延 30 天，答错直接回到第一层
+    const meta0 = s.wrong[q.id];
+    const masteredNow = (p.streak || 0) >= 2 || (meta0 && meta0.mastered === 2 && okAnswer);
+    if (masteredNow && s.settings.reviewCheck !== false) {
+      p.check = true;
+      p.due = dateStr(new Date(ts), CHECK_INTERVAL);
+    }
+    if (!okAnswer && meta0 && meta0.mastered === 2) meta0.mastered = 0;
 
     p.subject = q.subject;
     p.chapter = q.chapter;
@@ -574,6 +597,203 @@
     s.daily[day] = d;
 
     return { state: s, result: res };
+  }
+
+  /* ---------------- 复习闭环（批次 1） ---------------- */
+
+  /**
+   * 手动信号：太难 / 太简单
+   * hard → 熟练度退一层（复习更密）；easy → 升一层（更疏）
+   */
+  function applySignal(state, qid, kind, at) {
+    const s = ensureState(state);
+    const p = s.progress[qid];
+    if (!p) return null;
+    const ts = at || nowISO();
+    if (kind === 'hard') p.mastery = Math.max(0, (p.mastery || 0) - 1);
+    else if (kind === 'easy') p.mastery = Math.min(BOX_INTERVALS.length - 1, (p.mastery || 0) + 1);
+    else return null;
+    p.due = nextDue(p.mastery, ts);
+    p.check = false;
+    p.lastSignal = kind;
+    p.signalAt = ts;
+    return p;
+  }
+
+  /** 给错题打错因标签（批次 1）；传空值表示清除 */
+  function setReason(state, qid, reasonKey, at) {
+    const s = ensureState(state);
+    const ts = at || nowISO();
+    const w = s.wrong[qid] || { addedAt: ts, wrongCount: 0, mastered: 0 };
+    if (reasonKey && !REASON_LABEL[reasonKey]) return null;
+    if (reasonKey) { w.reason = reasonKey; w.reasonAt = ts; }
+    else { delete w.reason; delete w.reasonAt; }
+    s.wrong[qid] = w;
+    if (s.progress[qid]) s.progress[qid].reason = reasonKey || '';
+    return w;
+  }
+
+  /** 手动标记/取消「已掌握」；标记后进入 30 天抽查队列 */
+  function markMastered(state, qid, on, at) {
+    const s = ensureState(state);
+    const ts = at || nowISO();
+    const w = s.wrong[qid] || { addedAt: ts, wrongCount: 0, mastered: 0 };
+    w.mastered = on ? 2 : 0;
+    s.wrong[qid] = w;
+    const p = s.progress[qid];
+    if (p) {
+      if (on) {
+        p.check = s.settings.reviewCheck !== false;
+        p.due = dateStr(new Date(ts), CHECK_INTERVAL);
+        p.mastery = Math.max(p.mastery || 0, BOX_INTERVALS.length - 1);
+      } else {
+        p.check = false;
+        p.mastery = 0;
+        p.due = nextDue(0, ts);
+      }
+    }
+    return w;
+  }
+
+  /** 逾期天数：今天到期返回 0，逾期返回正数，未到期返回负数 */
+  function dueDiff(due, today) {
+    if (!due) return null;
+    const a = new Date(due + 'T00:00:00').getTime();
+    const b = new Date((today || dateStr()) + 'T00:00:00').getTime();
+    return Math.round((b - a) / 86400000);
+  }
+
+  /**
+   * 今日复习队列：逾期 + 今天 + 未来 7 天
+   * @returns {{overdue:Array, today:Array, week:Array, items:Array, total:number}}
+   */
+  function reviewQueue(state, questions, opts) {
+    const s = ensureState(state);
+    const o = opts || {};
+    const today = dateStr();
+    const qmap = new Map((questions || []).map(q => [q.id, q]));
+    const overdue = [], due = [], week = [];
+
+    Object.keys(s.progress).forEach(id => {
+      const p = s.progress[id];
+      if (!p || !p.due) return;
+      const q = qmap.get(id);
+      if (!q) return;
+      if (o.subjects && o.subjects.length && !o.subjects.includes(q.subject)) return;
+      const w = s.wrong[id];
+      const item = {
+        id: id,
+        q: q,
+        due: p.due,
+        days: dueDiff(p.due, today),
+        mastery: p.mastery || 0,
+        check: !!p.check,
+        reason: (w && w.reason) || '',
+        wrongCount: (w && w.wrongCount) || 0,
+        mastered: !!(w && w.mastered === 2)
+      };
+      if (p.due < today) overdue.push(item);
+      else if (p.due === today) due.push(item);
+      else if (item.days != null && item.days <= -1 && item.days >= -7) week.push(item);
+    });
+
+    const byDue = (a, b) => String(a.due).localeCompare(String(b.due));
+    overdue.sort(byDue); due.sort(byDue); week.sort(byDue);
+    return {
+      overdue: overdue,
+      today: due,
+      week: week,
+      items: overdue.concat(due),
+      total: overdue.length + due.length,
+      checkCount: overdue.concat(due).filter(x => x.check).length
+    };
+  }
+
+  /**
+   * 章节掌握度：分值权重 × (1 - 得分率) → 薄弱度
+   * @returns {Array} 按 weakScore 降序
+   */
+  function chapterStats(state, questions) {
+    const s = ensureState(state);
+    const qmap = new Map((questions || []).map(q => [q.id, q]));
+    const groups = new Map();
+
+    (questions || []).forEach(q => {
+      const key = q.subject + '|' + q.chapter;
+      const g = groups.get(key) || {
+        subject: q.subject, chapter: q.chapter,
+        total: 0, points: 0, answered: 0, attempts: 0, correct: 0, wrongCount: 0
+      };
+      g.total += 1;
+      g.points += Number(q.score) || 0;
+      groups.set(key, g);
+    });
+
+    Object.keys(s.progress).forEach(id => {
+      const p = s.progress[id];
+      const q = qmap.get(id);
+      if (!q) return;
+      const key = q.subject + '|' + q.chapter;
+      const g = groups.get(key);
+      if (!g) return;
+      g.answered += 1;
+      g.attempts += p.attempts || 0;
+      g.correct += p.correct || 0;
+      g.wrongCount += p.wrong || 0;
+    });
+
+    const list = Array.from(groups.values()).map(g => {
+      const rate = g.attempts ? g.correct / g.attempts : null;
+      const untouched = g.answered === 0;
+      const gapRate = untouched ? 1 : (1 - rate);
+      return Object.assign(g, {
+        rate: rate,
+        untouched: untouched,
+        gapPoints: Math.round(g.points * gapRate * 10) / 10,
+        weakScore: Math.round(g.points * gapRate * 10) / 10
+      });
+    });
+
+    // 已作答的章节按缺口分排前，未开始的排在后面（按分值）
+    list.sort((a, b) => {
+      if (a.untouched !== b.untouched) return a.untouched ? 1 : -1;
+      if (b.weakScore !== a.weakScore) return b.weakScore - a.weakScore;
+      return b.points - a.points;
+    });
+    return list;
+  }
+
+  /** 按薄弱章节补题：优先未做 / 错过，按章节缺口分依次取满 n 题 */
+  function pickSupplement(all, chapters, n, seed) {
+    const rnd = seed == null ? Math.random : mulberry32(seed);
+    const want = Math.max(1, parseInt(n, 10) || 20);
+    const order = (chapters || []).slice();
+    const used = new Set();
+    const picked = [];
+    for (let i = 0; i < order.length && picked.length < want; i++) {
+      const ch = order[i];
+      const pool = (all || []).filter(q => q.subject === ch.subject && q.chapter === ch.chapter && !used.has(q.id));
+      const shuffled = shuffle(pool, rnd);
+      for (let k = 0; k < shuffled.length && picked.length < want; k++) {
+        used.add(shuffled[k].id);
+        picked.push(shuffled[k]);
+      }
+    }
+    return picked;
+  }
+
+  /** 错因分布统计 */
+  function reasonStats(state) {
+    const s = ensureState(state);
+    const out = REASONS.map(r => ({ key: r.key, label: r.label, count: 0 }));
+    const idx = out.reduce((o, r) => (o[r.key] = r, o), {});
+    let untagged = 0;
+    Object.keys(s.wrong).forEach(id => {
+      const r = s.wrong[id].reason;
+      if (r && idx[r]) idx[r].count += 1;
+      else untagged += 1;
+    });
+    return { list: out, untagged: untagged, total: Object.keys(s.wrong).length };
   }
 
   /** 汇总统计 */
@@ -636,14 +856,16 @@
       if (p.firstCorrect) firstRight += 1;
     });
 
-    // 今天到期/逾期的复习量（批次 1 首页用）
+    // 今天到期/逾期的复习量（批次 1：按盒子模型对所有做过的题排程，不只错题）
     const todayStr = dateStr();
-    let dueToday = 0, overdue = 0;
-    Object.keys(s.wrong).forEach(id => {
+    let dueToday = 0, overdue = 0, checkDue = 0;
+    Object.keys(s.progress).forEach(id => {
       const p = s.progress[id];
       if (!p || !p.due) return;
+      if (p.due > todayStr) return;
       if (p.due < todayStr) overdue += 1;
-      else if (p.due === todayStr) dueToday += 1;
+      else dueToday += 1;
+      if (p.check) checkDue += 1;
     });
 
     return {
@@ -656,6 +878,8 @@
       firstTotal: firstTotal,
       dueToday: dueToday,
       overdue: overdue,
+      reviewTotal: dueToday + overdue,
+      checkDue: checkDue,
       coverRate: (questions || []).length ? answered.length / (questions || []).length : 0,
       bySubject: Object.keys(bySubject).map(k => bySubject[k]),
       wrongCount: wrongIds.length,
@@ -681,11 +905,13 @@
   }
 
   return {
-    SUBJECTS, SUBJECT_NAMES, TYPE_LABELS, BOX_INTERVALS, SCHEMA_VERSION, DEFAULT_SCENE, DEFAULT_BANK,
+    SUBJECTS, SUBJECT_NAMES, TYPE_LABELS, BOX_INTERVALS, CHECK_INTERVAL, REASONS, REASON_LABEL,
+    SCHEMA_VERSION, DEFAULT_SCENE, DEFAULT_BANK,
     dateStr, nowISO, hash, shuffle, subjectMeta, normalizeType,
     normalizeOptions, normalizeAnswer, normalizeQuestion,
     parseCSV, csvToQuestions, parseBankText,
     pickQuestions, buildPaper, judge, sameSet,
-    ensureState, migrateState, nextDue, applyAnswer, computeStats, masteryRate, mulberry32
+    ensureState, migrateState, nextDue, applyAnswer, computeStats, masteryRate, mulberry32,
+    applySignal, setReason, markMastered, dueDiff, reviewQueue, chapterStats, pickSupplement, reasonStats
   };
 });

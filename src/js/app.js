@@ -24,6 +24,7 @@
   const NAV = [
     { group: '学习' },
     { key: 'home', label: '首页', ico: '⌂' },
+    { key: 'review', label: '今日复习', ico: '↻', badge: () => C.computeStats(app.state, app.bank.questions).reviewTotal },
     { key: 'practice', label: '章节练习', ico: '✎' },
     { key: 'exam', label: '模拟考试', ico: '⏱' },
     { key: 'wrong', label: '错题本', ico: '✗', badge: () => Object.keys(app.state.wrong || {}).length },
@@ -76,7 +77,7 @@
   /* ================= 路由 ================= */
 
   const TITLES = {
-    home: ['首页', ''], practice: ['章节练习', ''], practiceDone: ['练习小结', ''],
+    home: ['首页', ''], review: ['今日复习', '按盒子模型排程：逾期优先'], practice: ['章节练习', ''], practiceDone: ['练习小结', ''],
     exam: ['模拟考试', ''], examGrade: ['主观题自评', '客观题已自动判分'],
     examReport: ['考试成绩', ''], wrong: ['错题本', ''], fav: ['收藏夹', ''],
     stats: ['学习统计', ''], bank: ['题库管理', ''], settings: ['设置', '']
@@ -105,6 +106,7 @@
     let html = '', right = '';
     switch (app.route) {
       case 'home': html = viewHome(); right = topRightHtml(); break;
+      case 'review': html = viewReview(); break;
       case 'practice': html = app.practice ? viewPractice() : viewPracticeSetup(); break;
       case 'practiceDone': html = viewPracticeDone(); break;
       case 'exam': html = app.exam ? viewExam() : viewExamSetup(); break;
@@ -203,7 +205,31 @@
         '</div>'
       : '';
 
-    return hero + quoteCard() + stats + emptyTip + quick + trend + recentExamCard();
+    return hero + quoteCard() + stats + reviewBanner() + emptyTip + quick + trend + recentExamCard();
+  }
+
+  /** 首页「今天该复习」通告条 */
+  function reviewBanner() {
+    const st = C.computeStats(app.state, app.bank.questions);
+    const q = C.reviewQueue(app.state, app.bank.questions);
+    if (!st.reviewTotal) {
+      return '<div class="card mt16" style="padding:12px 18px"><div class="row">' +
+        '<span class="muted small">今天没有到期的复习，按自己的节奏继续往下刷。</span>' +
+        '<div class="right"><button class="btn btn-sm" data-act="nav" data-route="review">看复习计划</button></div>' +
+      '</div></div>';
+    }
+    return '<div class="card mt16" style="border-left:3px solid var(--primary)">' +
+      '<div class="row">' +
+        '<div class="grow">' +
+          '<div class="card-title" style="margin:0">今天该复习 ' + st.reviewTotal + ' 题' +
+            (st.checkDue ? '<span class="tag tag-green" style="margin-left:8px">含抽查 ' + st.checkDue + '</span>' : '') + '</div>' +
+          '<div class="card-desc mb0">逾期 ' + st.overdue + ' 题 · 今天到期 ' + st.dueToday + ' 题' +
+            (q.week.length ? ' · 本周还有 ' + q.week.length + ' 题' : '') + '</div>' +
+        '</div>' +
+        '<button class="btn btn-sm" data-act="nav" data-route="review">复习计划</button>' +
+        '<button class="btn btn-primary" data-act="start-review">开始复习</button>' +
+      '</div>' +
+    '</div>';
   }
 
   /* ===== 每日一句：数据在 js/quotes.js（365 条，英文 + 中文） ===== */
@@ -254,6 +280,96 @@
         '<div class="m">' + U.dateTime(e.finishedAt) + ' · 用时 ' + U.humanDuration(e.usedSec) + '</div></div>' +
         '<span class="tag ' + (e.totalScore / e.maxScore >= 0.7 ? 'tag-green' : 'tag-amber') + '">' +
         Math.round(e.totalScore / e.maxScore * 100) + '%</span></div>').join('') + '</div></div>';
+  }
+
+  /* ================= 今日复习（批次 1） ================= */
+
+  function reviewRow(item, kind) {
+    const q = item.q;
+    const p = app.state.progress[q.id] || {};
+    const days = item.days;
+    let dueTag = '';
+    if (kind === 'overdue') dueTag = '<span class="tag tag-red">逾期 ' + Math.abs(days) + ' 天</span>';
+    else if (kind === 'today') dueTag = '<span class="tag tag-amber">今天到期</span>';
+    else dueTag = '<span class="tag">' + String(item.due).slice(5) + '</span>';
+    const reason = item.reason ? '<span class="tag">' + esc(C.REASON_LABEL[item.reason] || item.reason) + '</span>' : '';
+    const layer = item.check ? '<span class="tag tag-green">抽查</span>' : '<span class="tag">第 ' + (item.mastery + 1) + ' 层</span>';
+    return '<div class="list-row">' +
+      '<span class="tag tag-subject">' + esc(q.subject) + '</span>' +
+      '<div class="grow"><div class="t">' + esc(q.stem.slice(0, 64)) + (q.stem.length > 64 ? '…' : '') + '</div>' +
+      '<div class="m">' + esc(q.chapter) + ' · 累计作答 ' + (p.attempts || 0) + ' 次 · 错 ' + item.wrongCount + ' 次</div></div>' +
+      reason + layer + dueTag +
+      '<button class="btn btn-sm" data-act="review-one" data-qid="' + q.id + '">复习</button>' +
+    '</div>';
+  }
+
+  function weekDots(list) {
+    const days = [];
+    for (let i = 0; i < 7; i++) {
+      const d = C.dateStr(null, i);
+      const n = list.filter(x => x.due === d).length;
+      days.push({ date: d, n: n });
+    }
+    const max = Math.max(1, ...days.map(d => d.n));
+    return '<div class="week-dots">' + days.map((d, i) =>
+      '<div class="wd"><div class="wd-bar"><i style="height:' + Math.round(d.n / max * 100) + '%"></i></div>' +
+      '<div class="wd-n">' + (d.n || '') + '</div>' +
+      '<div class="wd-l">' + (i === 0 ? '今天' : d.date.slice(5)) + '</div></div>').join('') + '</div>';
+  }
+
+  function viewReview() {
+    const st = C.computeStats(app.state, app.bank.questions);
+    const q = C.reviewQueue(app.state, app.bank.questions);
+    const all = q.items.concat(q.week);
+
+    if (!q.total && !q.week.length) {
+      return '<div class="card"><div class="empty"><span class="big">✓</span>' +
+        '今天没有要复习的题' +
+        '<div class="small mt8">做错的题会在 1 / 2 / 4 / 7 / 15 / 30 天后自动回到这里；答对就往后顺延一层。</div>' +
+        '<div class="mt16"><button class="btn btn-primary" data-act="nav" data-route="practice">去练新题</button></div>' +
+      '</div></div>';
+    }
+
+    const head = '<div class="card">' +
+      '<div class="card-head"><div>' +
+        '<div class="card-title">今天该复习 <span style="font-size:26px;letter-spacing:-.5px">' + q.total + '</span> 题</div>' +
+        '<div class="card-desc mb0">逾期 ' + q.overdue.length + ' 题 · 今天到期 ' + q.today.length + ' 题' +
+          (q.checkCount ? ' · 其中已掌握抽查 ' + q.checkCount + ' 题' : '') + '</div>' +
+      '</div><div class="right">' +
+        (q.overdue.length ? '<button class="btn" data-act="start-review" data-scope="overdue">只做逾期的 ' + q.overdue.length + ' 题</button>' : '') +
+        (q.total
+          ? '<button class="btn btn-primary" data-act="start-review">全部开始（' + q.total + ' 题）</button>'
+          : '<button class="btn" disabled>今天没有到期</button>') +
+      '</div></div>' +
+      '<div class="grid grid-3 mt12">' +
+        statCard('逾期', q.overdue.length, '题', '越早补越省力') +
+        statCard('今天到期', q.today.length, '题', '按间隔到了') +
+        statCard('本周待复习', q.week.length, '题', '7 天内到期') +
+      '</div>' +
+      '<div class="mt16"><div class="muted small mb0">未来 7 天</div>' + weekDots(all) + '</div>' +
+    '</div>';
+
+    const overdueBlock = q.overdue.length
+      ? '<div class="card mt16"><div class="card-title">逾期 ' + q.overdue.length + ' 题</div>' +
+        '<div class="card-desc">按到期日从早到晚</div><div class="list">' +
+        q.overdue.map(x => reviewRow(x, 'overdue')).join('') + '</div></div>'
+      : '';
+
+    const todayBlock = q.today.length
+      ? '<div class="card mt16"><div class="card-title">今天到期 ' + q.today.length + ' 题</div>' +
+        '<div class="card-desc">先做逾期，再做今天；答对升一层，答错回到第 1 层</div><div class="list">' +
+        q.today.map(x => reviewRow(x, 'today')).join('') + '</div></div>'
+      : '';
+
+    const weekBlock = q.week.length
+      ? '<div class="card mt16"><div class="card-title">本周稍后 ' + q.week.length + ' 题</div>' +
+        '<div class="card-desc">还没到期，可以提前做</div><div class="list">' +
+        q.week.slice(0, 12).map(x => reviewRow(x, 'week')).join('') +
+        (q.week.length > 12 ? '<div class="muted small mt12">还有 ' + (q.week.length - 12) + ' 题…</div>' : '') +
+        '</div></div>'
+      : '';
+
+    return head + overdueBlock + todayBlock + weekBlock;
   }
 
   /* ================= 练习：设置 ================= */
@@ -490,12 +606,33 @@
     }
 
     const favOn = !!app.state.fav[q.id];
+    const prog = app.state.progress[q.id];
+
+    // 答错后打错因标签（批次 1）
+    let reasonBar = '';
+    if (!isExam && judged && judged.status !== 'correct') {
+      const curReason = (app.state.wrong[q.id] && app.state.wrong[q.id].reason) || '';
+      reasonBar = '<div class="mt12"><div class="small muted" style="margin-bottom:6px">这题错在哪（决定以后怎么复习）</div>' +
+        '<div class="chips">' + C.REASONS.map(r =>
+          '<span class="chip' + (curReason === r.key ? ' on' : '') + '" data-act="set-reason" data-qid="' + q.id + '" data-reason="' + r.key + '">' + esc(r.label) + '</span>'
+        ).join('') + '</div></div>';
+    }
+
+    // 太难 / 太简单：手动调整盒子层数
+    const signals = (!isExam && judged)
+      ? '<button class="btn btn-sm btn-ghost" data-act="signal" data-qid="' + q.id + '" data-kind="hard">太难，早点再练</button>' +
+        '<button class="btn btn-sm btn-ghost" data-act="signal" data-qid="' + q.id + '" data-kind="easy">太简单，往后推</button>'
+      : '';
+
     return '<div class="q-card">' + meta +
       '<div class="q-stem">' + mediaHtml(q.stem) + (q.images || []).map(src => '<img class="q-img" src="' + esc(src) + '" alt="题目配图">').join('') + '</div>' +
-      body + actions + explain +
+      body + actions + explain + reasonBar +
       '<div class="row" style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">' +
         '<button class="btn btn-sm btn-ghost" data-act="toggle-fav" data-qid="' + q.id + '">' + (favOn ? '★ 已收藏' : '☆ 收藏本题') + '</button>' +
-        '<span class="small muted">' + (app.state.progress[q.id] ? '累计作答 ' + app.state.progress[q.id].attempts + ' 次' : '首次作答') + '</span>' +
+        signals +
+        '<span class="small muted">' + (prog
+          ? '累计作答 ' + prog.attempts + ' 次 · 第 ' + ((prog.mastery || 0) + 1) + ' 层' + (prog.due ? ' · 下次 ' + prog.due.slice(5) : '')
+          : '首次作答') + '</span>' +
       '</div>' +
     '</div>';
   }
@@ -945,28 +1082,55 @@
 
   function viewWrong() {
     const ids = Object.keys(app.state.wrong);
-    if (!ids.length) return emptyBlock('错题本还是空的', '练习或考试中答错的题会自动收集到这里，连续答对两次会自动标记为「已掌握」。');
+    if (!ids.length) return emptyBlock('错题本还是空的', '练习或考试中答错的题会自动收集到这里，连续答对两次会自动标记为「已掌握」，30 天后抽查一次。');
 
-    const subj = app.ui && app.ui.wrongSubject || '';
+    app.ui = app.ui || {};
+    const subj = app.ui.wrongSubject || '';
+    const reasonFilter = app.ui.wrongReason || '';
     let list = ids.map(id => ({ q: app.qmap.get(id), w: app.state.wrong[id] })).filter(x => x.q);
     if (subj) list = list.filter(x => x.q.subject === subj);
+    if (reasonFilter) {
+      list = list.filter(x => reasonFilter === 'none'
+        ? !x.w.reason
+        : x.w.reason === reasonFilter);
+    }
     list.sort((a, b) => (b.w.lastAt || '').localeCompare(a.w.lastAt || ''));
 
+    const reasonCount = {};
+    ids.forEach(id => { const r = app.state.wrong[id].reason || 'none'; reasonCount[r] = (reasonCount[r] || 0) + 1; });
+    const filterChips = '<div class="chips">' +
+      '<span class="chip' + (!reasonFilter ? ' on' : '') + '" data-act="reason-filter" data-reason="">全部 ' + ids.length + '</span>' +
+      C.REASONS.map(r => '<span class="chip' + (reasonFilter === r.key ? ' on' : '') + '" data-act="reason-filter" data-reason="' + r.key + '">' +
+        esc(r.label) + (reasonCount[r.key] ? ' ' + reasonCount[r.key] : '') + '</span>').join('') +
+      '<span class="chip' + (reasonFilter === 'none' ? ' on' : '') + '" data-act="reason-filter" data-reason="none">未标错因' +
+        (reasonCount.none ? ' ' + reasonCount.none : '') + '</span>' +
+    '</div>';
+
+    const today = C.dateStr();
     const rows = list.map(({ q, w }) => {
       const p = app.state.progress[q.id] || {};
       const mastered = w.mastered === 2;
+      const days = p.due ? C.dueDiff(p.due, today) : null;
+      const dueTxt = !p.due ? '' : (days > 0 ? '逾期 ' + days + ' 天'
+        : (days === 0 ? '今天该复习' : p.due.slice(5) + ' 复习'));
       return '<div class="list-row">' +
         '<span class="tag tag-subject">' + esc(q.subject) + '</span>' +
         '<div class="grow"><div class="t">' + esc(q.stem.slice(0, 70)) + (q.stem.length > 70 ? '…' : '') + '</div>' +
-        '<div class="m">' + esc(q.chapter) + ' · 错 ' + w.wrongCount + ' 次 · 累计作答 ' + (p.attempts || 1) + ' 次 · 最近 ' + U.dateTime(w.lastAt) + '</div></div>' +
+        '<div class="m">' + esc(q.chapter) + ' · 错 ' + w.wrongCount + ' 次 · 累计作答 ' + (p.attempts || 1) + ' 次' +
+          (dueTxt ? ' · ' + dueTxt : '') + '</div>' +
+        '<div class="chips mt8">' + C.REASONS.map(r =>
+          '<span class="chip chip-sm' + (w.reason === r.key ? ' on' : '') + '" data-act="set-reason" data-qid="' + q.id + '" data-reason="' + r.key + '">' + esc(r.label) + '</span>'
+        ).join('') + '</div></div>' +
         (mastered ? '<span class="tag tag-green">已掌握</span>' : '<span class="tag tag-amber">待攻克</span>') +
-        '<button class="btn btn-sm" data-act="view-q" data-qid="' + q.id + '">重做</button>' +
+        '<button class="btn btn-sm" data-act="review-one" data-qid="' + q.id + '">重做</button>' +
         '<button class="btn btn-sm btn-ghost" data-act="toggle-mastered" data-qid="' + q.id + '">' + (mastered ? '取消标记' : '标为已掌握') + '</button>' +
       '</div>';
     }).join('');
 
     return '<div class="card"><div class="card-head">' +
-      '<div><div class="card-title">错题本</div><div class="card-desc mb0">共 ' + ids.length + ' 题，连续答对 2 次自动标记为已掌握</div></div>' +
+      '<div><div class="card-title">错题本</div>' +
+      '<div class="card-desc mb0">共 ' + ids.length + ' 题 · 连续答对 2 次自动「已掌握」，30 天后抽查' +
+        (reasonCount.none ? ' · ' + reasonCount.none + ' 题还没标错因' : '') + '</div></div>' +
       '<div class="right">' +
         '<select class="select" style="width:150px" data-act="wrong-filter">' +
           '<option value="">全部科目</option>' +
@@ -974,7 +1138,9 @@
         '</select>' +
         '<button class="btn btn-primary" data-act="redo-wrong">重做全部错题</button>' +
       '</div></div>' +
-      '<div class="list">' + rows + '</div></div>';
+      filterChips +
+      (list.length ? '<div class="list mt12">' + rows + '</div>' : '<div class="empty">这个错因下还没有题</div>') +
+      '</div>';
   }
 
   function viewFav() {
@@ -1057,6 +1223,8 @@
         '<table class="tbl"><thead><tr><th>科目</th><th class="num">题量</th><th class="num">已做</th><th class="num">正确率</th><th class="num">覆盖率</th><th class="num">作答次数</th></tr></thead>' +
         '<tbody>' + subjRows + '</tbody></table></div>' +
 
+      weakCard() + reasonCard() +
+
       '<div class="card mt16"><div class="card-title">考试记录</div>' +
         (exams.length
           ? '<table class="tbl"><thead><tr><th>时间</th><th class="num">得分</th><th class="num">客观题正确率</th><th class="num">用时</th></tr></thead><tbody>' + examRows + '</tbody></table>'
@@ -1064,8 +1232,52 @@
       '</div>';
   }
 
-  /* ================= 题库管理 ================= */
+  /** 薄弱章节 × 分值权重榜单（批次 1） */
+  function weakCard() {
+    const chapters = C.chapterStats(app.state, app.bank.questions);
+    const done = chapters.filter(c => !c.untouched);
+    const untouched = chapters.filter(c => c.untouched);
+    const top = done.slice(0, 8);
 
+    if (!top.length) {
+      return '<div class="card mt16"><div class="card-title">薄弱章节</div>' +
+        '<div class="empty">还没有作答记录，先去做一组题，这里会自动排出薄弱章节。</div></div>';
+    }
+
+    const rows = top.map(c => {
+      const acc = c.rate == null ? 0 : c.rate;
+      return '<tr><td>' + esc(c.subject) + '</td><td>' + esc(c.chapter) + '</td>' +
+        '<td class="num">' + c.total + '</td>' +
+        '<td class="num">' + c.points + '</td>' +
+        '<td class="num">' + U.pct(acc, 0) + '</td>' +
+        '<td class="num"><b style="color:' + (c.weakScore >= 4 ? 'var(--red)' : (c.weakScore >= 2 ? 'var(--amber)' : 'var(--text-2)')) + '">' + c.weakScore + '</b></td>' +
+        '<td class="num"><button class="btn btn-sm" data-act="practice-chapter" data-subject="' + esc(c.subject) + '" data-chapter="' + esc(c.chapter) + '">去练</button></td></tr>';
+    }).join('');
+
+    return '<div class="card mt16"><div class="card-head">' +
+      '<div><div class="card-title">薄弱章节（按分值加权）</div>' +
+      '<div class="card-desc mb0">缺口分 = 章节总分值 × (1 − 正确率)，越高越该补' +
+        (untouched.length ? ' · 另有 ' + untouched.length + ' 个章节还没开始' : '') + '</div></div>' +
+      '<div class="right"><button class="btn btn-primary" data-act="supplement-weak">一键补 20 题</button></div></div>' +
+      '<table class="tbl"><thead><tr><th>科目</th><th>章节</th><th class="num">题量</th><th class="num">分值</th><th class="num">正确率</th><th class="num">缺口分</th><th class="num">操作</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table></div>';
+  }
+
+  /** 错因分布（批次 1） */
+  function reasonCard() {
+    const r = C.reasonStats(app.state);
+    if (!r.total) return '';
+    const max = Math.max(1, ...r.list.map(x => x.count));
+    const rows = r.list.map(x =>
+      '<div class="subj-bar"><div class="nm">' + esc(x.label) + '</div>' +
+      '<div class="pbar"><div class="progress"><i style="width:' + (x.count / max * 100).toFixed(1) + '%"></i></div></div>' +
+      '<div class="pc">' + x.count + ' 题</div></div>').join('');
+    return '<div class="card mt16"><div class="card-title">错因分布</div>' +
+      '<div class="card-desc">' + (r.untagged ? '还有 ' + r.untagged + ' 题没标错因，去错题本补上会更准' : '全部错题都标了错因') + '</div>' +
+      rows + '</div>';
+  }
+
+  /* ================= 题库管理 ================= */
   function viewBank() {
     const files = app.bank.files || [];
     const bySub = {};
@@ -1141,7 +1353,12 @@
           '<input class="input" id="setScore" type="number" min="1" max="10" step="0.5" value="' + s.objectiveScore + '" /></div>' +
         '<div class="field"><label>模拟考试时长（分钟）</label>' +
           '<input class="input" id="setExamMinutes" type="number" min="10" max="300" value="' + s.examMinutes + '" /></div>' +
-        '<button class="btn btn-primary" data-act="save-settings">保存设置</button>' +
+        '<div class="list-row" style="padding-left:0;padding-right:0"><div class="grow">' +
+          '<div class="t">已掌握 30 天抽查</div>' +
+          '<div class="m">连对两次的题 30 天后抽一次；抽查答错自动回到第 1 层</div></div>' +
+          '<button class="switch' + (s.reviewCheck !== false ? ' on' : '') + '" data-act="toggle-review-check" aria-pressed="' + (s.reviewCheck !== false) + '"><i></i></button>' +
+        '</div>' +
+        '<button class="btn btn-primary mt12" data-act="save-settings">保存设置</button>' +
       '</div>' +
 
       '<div class="card"><div class="card-title">数据</div><div class="card-desc">所有记录只保存在本机，不会上传</div>' +
@@ -1304,10 +1521,71 @@
           const qid = el.dataset.qid;
           const w = app.state.wrong[qid];
           if (w) {
-            w.mastered = w.mastered === 2 ? 0 : 2;
-            Store.saveState(app.state);
+            C.markMastered(app.state, qid, w.mastered !== 2);
+            Store.saveState(app.state, true);
             render();
+            if (document.querySelector('.modal')) viewQuestionModal(qid);
           }
+          break;
+        }
+        /* ---- 批次 1：复习闭环 ---- */
+        case 'start-review': {
+          const queue = C.reviewQueue(app.state, app.bank.questions);
+          const scope = el.dataset.scope;
+          const items = (scope === 'overdue' ? queue.overdue : queue.items).map(x => x.q);
+          if (!items.length) return U.toast('今天没有到期的复习');
+          startPractice({ items: items, title: scope === 'overdue' ? '逾期复习' : '今日复习' });
+          break;
+        }
+        case 'review-one': {
+          const q = app.qmap.get(el.dataset.qid);
+          if (!q) return U.toast('题目不存在');
+          startPractice({ items: [q], title: '单题复习' });
+          break;
+        }
+        case 'set-reason': {
+          const qid = el.dataset.qid;
+          const key = el.dataset.reason || '';
+          const cur = app.state.wrong[qid] && app.state.wrong[qid].reason;
+          C.setReason(app.state, qid, cur === key ? '' : key);
+          Store.saveState(app.state, true);
+          render();
+          if (document.querySelector('.modal')) viewQuestionModal(qid);
+          break;
+        }
+        case 'reason-filter': {
+          app.ui = app.ui || {};
+          app.ui.wrongReason = el.dataset.reason || '';
+          render();
+          break;
+        }
+        case 'signal': {
+          const qid = el.dataset.qid;
+          const kind = el.dataset.kind;
+          const p = C.applySignal(app.state, qid, kind);
+          Store.saveState(app.state, true);
+          if (p) U.toast(kind === 'hard' ? '已提前：下次 ' + p.due.slice(5) : '已推后：下次 ' + p.due.slice(5));
+          render();
+          break;
+        }
+        case 'supplement-weak': {
+          const chapters = C.chapterStats(app.state, app.bank.questions);
+          const items = C.pickSupplement(app.bank.questions, chapters, 20);
+          if (!items.length) return U.toast('题库里没有可补的题');
+          startPractice({ items: items, title: '薄弱章节补 20 题' });
+          break;
+        }
+        case 'practice-chapter': {
+          const sub = el.dataset.subject, ch = el.dataset.chapter;
+          const items = C.pickQuestions(app.bank.questions, { subjects: [sub], chapters: [sub + '|' + ch], count: 10 });
+          if (!items.length) return U.toast('这个章节没有题目');
+          startPractice({ items: items, title: ch + ' · 10 题' });
+          break;
+        }
+        case 'toggle-review-check': {
+          app.state.settings.reviewCheck = app.state.settings.reviewCheck === false;
+          Store.saveState(app.state, true);
+          render();
           break;
         }
         case 'redo-wrong': {
