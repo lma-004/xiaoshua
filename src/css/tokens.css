@@ -1,0 +1,288 @@
+/* tokens.css —— 主题变量层（批次 0.5）
+ * 四套主题：classic / paper / dark，auto 由 theme.js 解析成具体值，写到 <html data-theme>。
+ * 这里同时保留旧变量名（--primary / --card / --bg …）的别名，styles.css 里的旧写法不用逐条改。
+ */
+
+/* ============ 与主题无关的尺度 ============ */
+:root {
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-lg: 16px;
+  --shadow: 0 1px 2px rgba(23, 35, 64, .04), 0 4px 16px rgba(23, 35, 64, .05);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-serif: "Songti SC", "Source Han Serif SC", "Noto Serif SC", Georgia, serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --fs-scale: 1;
+  --fs-sm: calc(12.5px * var(--fs-scale));
+  --fs-md: calc(13.5px * var(--fs-scale));
+  --fs-base: calc(15px * var(--fs-scale));
+  --fs-lg: calc(17px * var(--fs-scale));
+}
+
+/* ============ 经典（现有蓝白） ============ */
+:root,
+[data-theme="classic"] {
+  --bg: #f4f6fa;
+  --surface: #ffffff;
+  --surface-2: #f6f8fc;
+  --surface-3: #eef1f7;
+  --line: #e7ebf3;
+  --line-strong: #c9d3e6;
+  --text: #1e2532;
+  --text-2: #5a6478;
+  --muted: #8b93a7;
+  --accent: #2f6fed;
+  --accent-hover: #1f57c9;
+  --accent-weak: #eaf0ff;
+  --accent-line: #b9cdff;
+
+  --sidebar-bg: #101828;
+  --sidebar-text: #c7d0e0;
+  --sidebar-title: #ffffff;
+  --sidebar-muted: #6b7a94;
+  --sidebar-hover: rgba(255, 255, 255, .07);
+  --sidebar-hover-strong: rgba(255, 255, 255, .14);
+  --sidebar-badge-on: rgba(255, 255, 255, .25);
+  --sidebar-line: rgba(255, 255, 255, .07);
+
+  --code-bg: #f6f8fa;
+  --code-line: #dbe3f0;
+
+  --hero-bg: linear-gradient(120deg, #1f3d7a 0%, #2f6fed 55%, #4f8bff 100%);
+  --hero-text: #ffffff;
+  --hero-shadow: 0 10px 30px rgba(47, 111, 237, .25);
+
+  --toast-bg: #101828;
+  --toast-text: #ffffff;
+  --mask: rgba(16, 24, 40, .45);
+
+  --title-font: var(--font-sans);
+  --radius: 12px;
+  --shadow: 0 1px 2px rgba(23, 35, 64, .04), 0 4px 16px rgba(23, 35, 64, .05);
+}
+
+/* ============ 纸感（米白 + 墨蓝 + 宋体） ============ */
+[data-theme="paper"] {
+  --bg: #faf9f7;
+  --surface: #fffdfa;
+  --surface-2: #f4f2ee;
+  --surface-3: #eeebe4;
+  --line: #e7e2d9;
+  --line-strong: #cfc7b8;
+  --text: #22201d;
+  --text-2: #4a453d;
+  --muted: #7a736a;
+  --accent: #1b3a57;
+  --accent-hover: #2a4f73;
+  --accent-weak: #eef2f6;
+  --accent-line: #c3d0dc;
+
+  --sidebar-bg: #faf9f7;
+  --sidebar-text: #4a453d;
+  --sidebar-title: #1b3a57;
+  --sidebar-muted: #7a736a;
+  --sidebar-hover: #efece6;
+  --sidebar-hover-strong: #e3ded4;
+  --sidebar-badge-on: #d9d2c4;
+  --sidebar-line: #e7e2d9;
+
+  --code-bg: #f3f1ec;
+  --code-line: #bdb4a4;
+
+  --hero-bg: linear-gradient(120deg, #1b3a57 0%, #23476a 100%);
+  --hero-text: #fffdfa;
+  --hero-shadow: none;
+
+  --toast-bg: #22201d;
+  --toast-text: #faf9f7;
+  --mask: rgba(34, 32, 29, .34);
+
+  --title-font: var(--font-serif);
+  --radius: 4px;
+  --radius-sm: 3px;
+  --radius-lg: 6px;
+  --shadow: none;
+}
+
+/* ============ 深色 ============ */
+[data-theme="dark"] {
+  --bg: #0f1218;
+  --surface: #171b22;
+  --surface-2: #1d222b;
+  --surface-3: #232935;
+  --line: #262c36;
+  --line-strong: #3a4350;
+  --text: #e6e9ef;
+  --text-2: #b9c1cf;
+  --muted: #8a93a3;
+  --accent: #4c8dff;
+  --accent-hover: #6ba0ff;
+  --accent-weak: #1a2434;
+  --accent-line: #2b4a78;
+
+  --sidebar-bg: #0b0e13;
+  --sidebar-text: #a7b1c2;
+  --sidebar-title: #f2f5fa;
+  --sidebar-muted: #6d7789;
+  --sidebar-hover: rgba(255, 255, 255, .06);
+  --sidebar-hover-strong: rgba(255, 255, 255, .12);
+  --sidebar-badge-on: rgba(255, 255, 255, .2);
+  --sidebar-line: rgba(255, 255, 255, .06);
+
+  --code-bg: #131820;
+  --code-line: #3a4658;
+
+  --hero-bg: linear-gradient(120deg, #16233a 0%, #1d3455 100%);
+  --hero-text: #eef2f8;
+  --hero-shadow: 0 10px 30px rgba(0, 0, 0, .5);
+
+  --toast-bg: #e6e9ef;
+  --toast-text: #0f1218;
+  --mask: rgba(0, 0, 0, .62);
+
+  --title-font: var(--font-sans);
+  --radius: 12px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .5);
+}
+
+/* ============ 语义色（四套主题共用一套，深色单独提亮） ============ */
+:root,
+[data-theme="classic"],
+[data-theme="paper"] {
+  --good: #17a673;
+  --good-weak: #e6f7f1;
+  --good-line: #8ed7bb;
+  --bad: #e1554f;
+  --bad-weak: #fdeceb;
+  --bad-line: #f0b3b0;
+  --warn: #b47105;
+  --warn-weak: #fff5e3;
+  --warn-line: #f0d5a8;
+}
+
+[data-theme="dark"] {
+  --good: #3ecf94;
+  --good-weak: #12291f;
+  --good-line: #2b6b51;
+  --bad: #ff7b76;
+  --bad-weak: #2c1717;
+  --bad-line: #6b2f2c;
+  --warn: #e0b04a;
+  --warn-weak: #2b2416;
+  --warn-line: #5c4a22;
+}
+
+/* ============ 旧变量名兼容（styles.css 里原有写法继续可用） ============ */
+:root {
+  --primary: var(--accent);
+  --primary-dark: var(--accent-hover);
+  --primary-soft: var(--accent-weak);
+  --green: var(--good);
+  --green-soft: var(--good-weak);
+  --red: var(--bad);
+  --red-soft: var(--bad-weak);
+  --amber: var(--warn);
+  --amber-soft: var(--warn-weak);
+  --card: var(--surface);
+  --text-3: var(--muted);
+}
+
+/* ============ 试卷版式（data-layout="paper"） ============ */
+[data-layout="paper"] .q-stem {
+  font-family: var(--font-serif);
+  font-size: var(--fs-base);
+  line-height: 1.95;
+  letter-spacing: .2px;
+}
+
+[data-layout="paper"] .opt {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 10px;
+}
+
+[data-layout="paper"] .opt:hover {
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+
+[data-layout="paper"] .opt.sel {
+  border-left: 3px solid var(--accent);
+  background: var(--accent-weak);
+}
+
+[data-layout="paper"] .opt.right {
+  border-left: 3px solid var(--good);
+  background: var(--good-weak);
+  border-bottom-color: var(--line);
+}
+
+[data-layout="paper"] .opt.wrong {
+  border-left: 3px solid var(--bad);
+  background: var(--bad-weak);
+  border-bottom-color: var(--line);
+}
+
+[data-layout="paper"] .opt .key {
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 13px;
+}
+
+[data-layout="paper"] .opt.sel .key,
+[data-layout="paper"] .opt.right .key,
+[data-layout="paper"] .opt.wrong .key {
+  background: transparent;
+  color: inherit;
+}
+
+[data-layout="paper"] .md-pre,
+[data-layout="paper"] .q-stem pre {
+  border-left: 3px solid var(--code-line);
+  border-radius: 0;
+  background: var(--code-bg);
+}
+
+[data-layout="paper"] .q-card,
+[data-layout="paper"] .card {
+  border-radius: var(--radius);
+  box-shadow: none;
+  border: 1px solid var(--line);
+}
+
+/* ============ 全局基础（低风险覆盖） ============ */
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+}
+
+.sidebar {
+  background: var(--sidebar-bg);
+  color: var(--sidebar-text);
+  border-right: 1px solid var(--sidebar-line);
+}
+
+.card-title,
+.card-head,
+.hero h2,
+.topbar h1 {
+  font-family: var(--title-font);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.num,
+.stat-value,
+.mono,
+.timer {
+  font-variant-numeric: tabular-nums;
+}

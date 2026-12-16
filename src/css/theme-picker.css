@@ -1,0 +1,126 @@
+/* theme-picker.css —— 设置页「外观」区：主题卡 / 字号 / 开关
+ * 只用变量，四套主题自动适配。
+ */
+
+.theme-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin: 4px 0 8px;
+}
+
+.theme-card {
+  position: relative;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .15s, transform .15s;
+}
+
+.theme-card:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+.theme-card.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+
+.theme-name {
+  display: block;
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.theme-card.on .theme-name { color: var(--accent); font-weight: 600; }
+
+.theme-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  line-height: 17px;
+  text-align: center;
+}
+
+/* 缩略图：纯 CSS 画的迷你界面 */
+.theme-thumb {
+  display: block;
+  position: relative;
+  height: 62px;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+}
+
+.theme-thumb i { position: absolute; display: block; border-radius: 2px; }
+.theme-thumb i:nth-child(1) { left: 0; top: 0; bottom: 0; width: 18%; }
+.theme-thumb i:nth-child(2) { left: 24%; top: 13%; width: 64%; height: 13%; }
+.theme-thumb i:nth-child(3) { left: 24%; top: 34%; width: 64%; height: 7%; opacity: .55; }
+.theme-thumb i:nth-child(4) { left: 24%; top: 49%; width: 42%; height: 7%; opacity: .35; }
+
+.thumb-classic { background: #f4f6fa; }
+.thumb-classic i:nth-child(1) { background: #101828; }
+.thumb-classic i:nth-child(2) { background: #2f6fed; }
+.thumb-classic i:nth-child(3) { background: #8fa7d8; }
+.thumb-classic i:nth-child(4) { background: #c8d3e6; }
+
+.thumb-paper { background: #faf9f7; }
+.thumb-paper i:nth-child(1) { background: #efece6; }
+.thumb-paper i:nth-child(2) { background: #1b3a57; }
+.thumb-paper i:nth-child(3) { background: #b9b2a5; }
+.thumb-paper i:nth-child(4) { background: #d8d1c4; }
+
+.thumb-dark { background: #0f1218; border-color: #262c36; }
+.thumb-dark i:nth-child(1) { background: #0b0e13; }
+.thumb-dark i:nth-child(2) { background: #4c8dff; }
+.thumb-dark i:nth-child(3) { background: #46536a; }
+.thumb-dark i:nth-child(4) { background: #2b3340; }
+
+.thumb-auto { background: linear-gradient(90deg, #f4f6fa 0 50%, #0f1218 50% 100%); }
+.thumb-auto i:nth-child(1) { background: rgba(16, 24, 40, .85); width: 9%; }
+.thumb-auto i:nth-child(2) { background: #6b8fd8; }
+.thumb-auto i:nth-child(3) { background: #9aa8c0; }
+.thumb-auto i:nth-child(4) { background: #c1cbdc; }
+
+/* 字号分段按钮 */
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+.seg-btn {
+  padding: 5px 14px;
+  border: 0;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.seg-btn + .seg-btn { border-left: 1px solid var(--line); }
+.seg-btn.on { background: var(--accent); color: #fff; }
+
+/* 开关 */
+.switch {
+  width: 42px;
+  height: 23px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-3);
+  position: relative;
+  cursor: pointer;
+  transition: background .15s, border-color .15s;
+  padding: 0;
+}
+.switch i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .2);
+  transition: transform .15s;
+}
+.switch.on { background: var(--accent); border-color: var(--accent); }
+.switch.on i { transform: translateX(19px); }

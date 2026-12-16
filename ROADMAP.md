@@ -9,7 +9,7 @@
 | 批次 | 名称 | 工期 | 状态 |
 |---|---|---|---|
 | 0 | 数据底座 | 1 天 | 进行中 |
-| 0.5 | 换肤与主题 | 1 天 | 待开始 |
+| 0.5 | 换肤与主题 | 1 天 | 已完成 |
 | 1 | 复习闭环 | 1.5 天 | 待开始 |
 | 2 | AI 小助手 | 1 天 | 待开始 |
 | 3 | 做题体验 | 1.5 天 | 待开始 |
@@ -46,13 +46,15 @@
 
 验收：`node _build/check.js`、`node _build/render_check.js`、`node tests/core.test.js`、`node tests/migrate.test.js`
 
-## 批次 0.5 · 换肤与主题
+## 批次 0.5 · 换肤与主题（已完成）
 
-1. `src/css/tokens.css`：抽 `--bg / --surface / --line / --text / --muted / --accent / --radius / --shadow / --font-*`
+1. `src/css/tokens.css`：抽 `--bg / --surface / --line / --text / --muted / --accent / --radius / --shadow / --font-*`；`styles.css` 内不再有硬编码色值（除白字），旧变量名保留别名
 2. 四套主题：经典（现有蓝白）/ 纸感（`#FAF9F7` + 墨蓝 `#1B3A57`）/ 深色（`#0F1218` + `#4C8DFF`）/ 跟随系统
-3. 设置页主题卡（CSS 缩略图、即时切换、记本地）
-4. 试卷版式开关：顶部细进度条、宋体题干、代码块左竖线、选项细横线 + 选中左竖条
-5. 字号三档
+3. 设置页主题卡（CSS 缩略图、即时切换、记 localStorage `quiz.appearance.v1`）
+4. 试卷版式开关：宋体题干、代码块左竖线、选项细横线 + 选中左竖条
+5. 字号三档（`--fs-scale` 0.94 / 1 / 1.08）
+6. 实现文件：`src/css/tokens.css`、`src/css/theme-picker.css`、`src/js/theme.js`（在 `app.js` 前引入）
+7. 核验脚本：`tools/theme-shots.js` → `tools/shots/*.png`（四主题 + 版式 + 字号 + 真实点击链路）
 
 ## 批次 1 · 复习闭环
 

@@ -1130,7 +1130,10 @@
   function viewSettings() {
     const s = app.state.settings;
     const p = app.info || {};
-    return '<div class="grid grid-2">' +
+    return '<div class="card"><div class="card-title">外观</div><div class="card-desc">主题、字号与试卷版式，点一下立即生效，不需要重启</div>' +
+        (window.Theme ? Theme.pickerHtml() : '<div class="hint">外观模块未加载</div>') +
+      '</div>' +
+      '<div class="grid grid-2 mt16">' +
       '<div class="card"><div class="card-title">学习设置</div><div class="card-desc">修改后立即生效</div>' +
         '<div class="field"><label>每日刷题目标（题）</label>' +
           '<input class="input" id="setGoal" type="number" min="1" max="500" value="' + s.dailyGoal + '" /></div>' +
@@ -1435,6 +1438,29 @@
           app.state = C.ensureState({});
           render();
           U.toast('已清空');
+          break;
+        }
+        case 'set-theme': {
+          const t = e.target.closest('[data-theme]');
+          const val = t && t.dataset.theme;
+          if (!val || !window.Theme) break;
+          Theme.set({ theme: val });
+          render();
+          break;
+        }
+        case 'set-font': {
+          const b = e.target.closest('[data-size]');
+          const val = b && b.dataset.size;
+          if (!val || !window.Theme) break;
+          Theme.set({ fontSize: val });
+          render();
+          break;
+        }
+        case 'toggle-layout': {
+          if (!window.Theme) break;
+          const cur = Theme.getState().layout;
+          Theme.set({ layout: cur === 'paper' ? 'card' : 'paper' });
+          render();
           break;
         }
         case 'close-modal': U.closeModal(); break;
