@@ -18,7 +18,15 @@
     { name: '计算机网络', code: 'CN', color: '#f59e0b', score: 25, objective: 8 }
   ];
   const SUBJECT_NAMES = SUBJECTS.map(s => s.name);
-  const TYPE_LABELS = { single: '单项选择', multiple: '多项选择', essay: '综合应用' };
+  const TYPE_LABELS = {
+    single: '单项选择', multiple: '多项选择', essay: '综合应用',
+    judge: '判断题', blank: '填空题', calc: '计算题', short: '简答题', card: '记忆卡'
+  };
+  /** 盒子模型复习间隔（天）；mastery 为层数，答错回退到 0 */
+  const BOX_INTERVALS = [1, 2, 4, 7, 15, 30];
+  const SCHEMA_VERSION = 2;
+  const DEFAULT_SCENE = 'kaoyan';
+  const DEFAULT_BANK = 'default';
 
   /* ---------------- 通用工具 ---------------- */
 
@@ -55,12 +63,17 @@
     return SUBJECTS.find(s => s.name === name) || { name: name || '未分类', code: 'XX', color: '#94a3b8', score: 0, objective: 0 };
   }
 
-  /** 题型归一化：兼容中文与英文写法 */
+  /** 题型归一化：兼容中文与英文写法；未知题型回落为单选 */
   function normalizeType(t) {
     const s = String(t || '').trim().toLowerCase();
     if (!s) return 'single';
     if (/多选|多项|multi/.test(s)) return 'multiple';
-    if (/主观|综合|大题|简答|essay|计算|算法/.test(s)) return 'essay';
+    if (/判断|对错|judge|true.?false/.test(s)) return 'judge';
+    if (/填空|blank|fill/.test(s)) return 'blank';
+    if (/记忆卡|卡片|抽认|card|flash/.test(s)) return 'card';
+    if (/计算|calc/.test(s)) return 'calc';
+    if (/简答|short/.test(s)) return 'short';
+    if (/主观|综合|大题|简答|论述|essay|算法/.test(s)) return 'essay';
     return 'single';
   }
 
@@ -106,8 +119,9 @@
     const errors = [];
     const src = raw || {};
     const stem = String(src.stem || src.question || src.title || src['题干'] || '').trim();
+    // 科目不再限定四科：未知科目原样保留（多题库 / 多场景需要）
     const subjectRaw = String(src.subject || src['科目'] || (ctx && ctx.subject) || '').trim();
-    const subject = SUBJECT_NAMES.includes(subjectRaw) ? subjectRaw : (subjectRaw || '未分类');
+    const subject = subjectRaw || '未分类';
     const chapter = String(src.chapter || src['章节'] || src.knowledge || '未分章').trim();
     const type = normalizeType(src.type || src['题型']);
     const options = normalizeOptions(src.options || src['选项']);
@@ -120,13 +134,19 @@
     const tags = Array.isArray(src.tags)
       ? src.tags.map(String)
       : String(src.tags || src['标签'] || '').split(/[,，;；\s]+/).filter(Boolean);
+    // 多题库 / 多场景预埋字段
+    const bankId = String(src.bankId || (ctx && ctx.bankId) || '').trim();
+    const groupId = String(src.groupId || src['材料'] || '').trim();
 
     if (!stem) errors.push('缺少题干');
 
     let answer = ans.answer;
-    if (type === 'essay') {
+    if (type === 'essay' || type === 'calc' || type === 'short') {
       answer = [];
       if (!answerText) errors.push('主观题缺少参考答案');
+    } else if (type === 'blank' || type === 'card') {
+      // 填空 / 记忆卡：答案可以是文字，也可以是选项字母
+      if (!ans.answer.length && !answerText) errors.push('缺少答案');
     } else {
       if (options.length < 2) errors.push('选择题至少需要 2 个选项');
       if (!ans.answer.length) errors.push('缺少正确答案');
@@ -146,12 +166,14 @@
 
     const question = {
       id: id,
+      bankId: bankId,
+      groupId: groupId,
       subject: subject,
       chapter: chapter,
       type: type,
       stem: stem,
       images: images,
-      options: type === 'essay' ? [] : options,
+      options: (type === 'essay' || type === 'calc' || type === 'short' || type === 'card') ? [] : options,
       answer: answer,
       answerText: answerText,
       explanation: explanation,
@@ -414,8 +436,10 @@
 
   function ensureState(state) {
     const s = state && typeof state === 'object' ? state : {};
-    s.version = s.version || 1;
+    s.version = SCHEMA_VERSION;
+    s.scene = s.scene || DEFAULT_SCENE;
     s.createdAt = s.createdAt || nowISO();
+    s.updatedAt = nowISO();
     s.settings = Object.assign({
       dailyGoal: 30,
       objectiveScore: 2,
@@ -427,21 +451,89 @@
     s.fav = s.fav || {};
     s.daily = s.daily || {};
     s.exams = Array.isArray(s.exams) ? s.exams : [];
+    s.meta = Object.assign({ seq: 0, bankVersion: '', migratedFrom: null }, s.meta || {});
     return s;
   }
 
   /**
+   * v1 → v2 迁移：把"只有计数"的旧记录补成带明细/熟练度/复习日的新结构。
+   * 幂等：对已是 v2 的数据重复调用不改变内容。
+   */
+  function migrateState(raw) {
+    const s = raw && typeof raw === 'object' ? raw : {};
+    const from = Number(s.version || 1);
+    if (from >= SCHEMA_VERSION) return ensureState(s);
+
+    Object.keys(s.progress || {}).forEach(id => {
+      const p = s.progress[id];
+      if (!p || typeof p !== 'object') { delete s.progress[id]; return; }
+      if (!Array.isArray(p.log)) {
+        // 用旧的计数还原出一条明细，保证后续统计有据可依
+        p.log = [];
+        const n = Number(p.attempts || 0);
+        for (let i = 0; i < Math.min(n, 20); i++) {
+          p.log.push({
+            ts: p.firstAt || p.lastAt || nowISO(),
+            choice: [],
+            status: i < Number(p.correct || 0) ? 'correct' : 'wrong',
+            ms: null,
+            legacy: true
+          });
+        }
+      }
+      if (p.firstCorrect == null) p.firstCorrect = Number(p.wrong || 0) === 0 && Number(p.correct || 0) > 0;
+      if (p.mastery == null) p.mastery = p.firstCorrect ? 2 : 0;
+      if (p.due == null) p.due = null;
+      if (!Array.isArray(p.tags)) p.tags = [];
+      p.bankId = p.bankId || '';
+      p.scene = p.scene || s.scene || DEFAULT_SCENE;
+    });
+
+    s.version = SCHEMA_VERSION;
+    s.meta = Object.assign({ seq: 0, bankVersion: '', migratedFrom: from }, s.meta || {});
+    return ensureState(s);
+  }
+
+  /** 根据熟练度算下次复习日（盒子模型；批次 1 会在此基础上加手动信号与抽查） */
+  function nextDue(mastery, from) {
+    const m = Math.max(0, Math.min(BOX_INTERVALS.length - 1, Number(mastery) || 0));
+    const d = new Date(from ? new Date(from).getTime() : Date.now());
+    d.setDate(d.getDate() + BOX_INTERVALS[m]);
+    return dateStr(d);
+  }
+
+  /**
    * 记录一次作答，返回更新后的 state（原地修改并返回）
+   * @param {Object} state
+   * @param {Object} q 题目
+   * @param {Object} resp {choice:[], self:0|0.5|1, text:'', ms:毫秒}
    */
   function applyAnswer(state, q, resp, fullScore, at) {
     const s = ensureState(state);
     const day = dateStr(at ? new Date(at) : null);
     const res = judge(q, resp, fullScore);
+    const ts = at || nowISO();
+    const r = resp || {};
 
-    const p = s.progress[q.id] || { attempts: 0, correct: 0, wrong: 0, streak: 0, firstAt: nowISO() };
+    const p = s.progress[q.id] || {
+      attempts: 0, correct: 0, wrong: 0, streak: 0,
+      firstAt: ts, log: [], firstCorrect: null, mastery: 0, due: null, tags: []
+    };
+    if (!Array.isArray(p.log)) p.log = [];
     p.attempts += 1;
-    p.lastAt = at || nowISO();
+    p.lastAt = ts;
     p.lastStatus = res.status;
+
+    // 明细只留最近 50 条，避免单题记录无限膨胀
+    p.log.push({
+      ts: ts,
+      choice: Array.isArray(r.choice) ? r.choice.slice() : [],
+      self: r.self == null ? null : Number(r.self),
+      status: res.status,
+      ms: Number(r.ms) > 0 ? Number(r.ms) : null
+    });
+    if (p.log.length > 50) p.log = p.log.slice(-50);
+
     if (res.status === 'correct' || res.status === 'partial') {
       p.correct += res.status === 'correct' ? 1 : 0;
       p.streak = (p.streak || 0) + (res.status === 'correct' ? 1 : 0);
@@ -449,14 +541,24 @@
       p.wrong += 1;
       p.streak = 0;
     }
+    if (p.firstCorrect == null) p.firstCorrect = res.status === 'correct';
+
+    // 熟练度：答对升一层、答错回到第一层；据此排下次复习
+    p.mastery = res.status === 'correct'
+      ? Math.min(BOX_INTERVALS.length - 1, (p.mastery || 0) + 1)
+      : 0;
+    p.due = nextDue(p.mastery, ts);
+
     p.subject = q.subject;
+    p.chapter = q.chapter;
+    p.scene = s.scene;
     s.progress[q.id] = p;
 
     if (res.status === 'wrong' || res.status === 'blank') {
-      if (q.type !== 'essay') {
-        const w = s.wrong[q.id] || { addedAt: at || nowISO(), wrongCount: 0, mastered: 0 };
+      if (q.type !== 'essay' && q.type !== 'calc' && q.type !== 'short') {
+        const w = s.wrong[q.id] || { addedAt: ts, wrongCount: 0, mastered: 0 };
         w.wrongCount += 1;
-        w.lastAt = at || nowISO();
+        w.lastAt = ts;
         // 连续答对两次自动标记为已掌握
         if (p.streak >= 2) w.mastered = 2;
         s.wrong[q.id] = w;
@@ -467,7 +569,7 @@
 
     const d = s.daily[day] || { count: 0, correct: 0, objective: 0 };
     d.count += 1;
-    d.objective += q.type === 'essay' ? 0 : 1;
+    d.objective += (q.type === 'essay' || q.type === 'calc' || q.type === 'short') ? 0 : 1;
     if (res.status === 'correct') d.correct += 1;
     s.daily[day] = d;
 
@@ -525,12 +627,35 @@
 
     const examScores = s.exams.filter(e => e.finishedAt).map(e => ({ id: e.id, at: e.finishedAt, score: e.totalScore, max: e.maxScore }));
 
+    // 首次作答口径：不受二刷、三刷影响
+    let firstTotal = 0, firstRight = 0;
+    answered.forEach(id => {
+      const p = s.progress[id];
+      if (p.firstCorrect == null) return;
+      firstTotal += 1;
+      if (p.firstCorrect) firstRight += 1;
+    });
+
+    // 今天到期/逾期的复习量（批次 1 首页用）
+    const todayStr = dateStr();
+    let dueToday = 0, overdue = 0;
+    Object.keys(s.wrong).forEach(id => {
+      const p = s.progress[id];
+      if (!p || !p.due) return;
+      if (p.due < todayStr) overdue += 1;
+      else if (p.due === todayStr) dueToday += 1;
+    });
+
     return {
       totalQuestions: (questions || []).length,
       answeredUnique: answered.length,
       attempts: attempts,
       correct: correct,
       accuracy: attempts ? correct / attempts : 0,
+      firstAccuracy: firstTotal ? firstRight / firstTotal : 0,
+      firstTotal: firstTotal,
+      dueToday: dueToday,
+      overdue: overdue,
       coverRate: (questions || []).length ? answered.length / (questions || []).length : 0,
       bySubject: Object.keys(bySubject).map(k => bySubject[k]),
       wrongCount: wrongIds.length,
@@ -556,11 +681,11 @@
   }
 
   return {
-    SUBJECTS, SUBJECT_NAMES, TYPE_LABELS,
+    SUBJECTS, SUBJECT_NAMES, TYPE_LABELS, BOX_INTERVALS, SCHEMA_VERSION, DEFAULT_SCENE, DEFAULT_BANK,
     dateStr, nowISO, hash, shuffle, subjectMeta, normalizeType,
     normalizeOptions, normalizeAnswer, normalizeQuestion,
     parseCSV, csvToQuestions, parseBankText,
     pickQuestions, buildPaper, judge, sameSet,
-    ensureState, applyAnswer, computeStats, masteryRate, mulberry32
+    ensureState, migrateState, nextDue, applyAnswer, computeStats, masteryRate, mulberry32
   };
 });

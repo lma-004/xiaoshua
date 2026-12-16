@@ -542,12 +542,32 @@
     render();
   }
 
+  /** 把这次作答写进主进程的事件日志（events.jsonl），失败不影响界面 */
+  function logEvent(q, resp, score) {
+    try {
+      Store.logAnswer({
+        qid: q.id,
+        bankId: q.bankId || '',
+        subject: q.subject,
+        chapter: q.chapter,
+        type: q.type,
+        score: score,
+        answer: q.answer,
+        answerText: q.answerText,
+        choice: (resp && resp.choice) || [],
+        self: resp ? resp.self : null,
+        ms: resp ? resp.ms : null
+      });
+    } catch (e) { /* 日志失败不阻断作答 */ }
+  }
+
   function submitAnswer() {
     const q = curQ();
     const a = app.practice.answers[q.id] || {};
     if (!a.choice || !a.choice.length) return U.toast('请先选择一个答案');
     const out = C.applyAnswer(app.state, q, { choice: a.choice }, q.score);
     app.state = out.state;
+    logEvent(q, { choice: a.choice }, q.score);
     app.practice.judged[q.id] = out.result;
     Store.saveState(app.state);
     render();
@@ -555,8 +575,10 @@
 
   function selfGrade(v) {
     const q = curQ();
-    const out = C.applyAnswer(app.state, q, { self: Number(v), text: (app.practice.answers[q.id] || {}).text }, q.score);
+    const resp = { self: Number(v), text: (app.practice.answers[q.id] || {}).text };
+    const out = C.applyAnswer(app.state, q, resp, q.score);
     app.state = out.state;
+    logEvent(q, resp, q.score);
     app.practice.judged[q.id] = out.result;
     Store.saveState(app.state);
     render();
@@ -836,6 +858,7 @@
       if (touched) {
         const out = C.applyAnswer(app.state, q, resp, it.score);
         app.state = out.state;
+        logEvent(q, resp, it.score);
         res = out.result;
       } else {
         res = { status: 'blank', gained: 0, full: it.score };
@@ -1122,6 +1145,8 @@
         '<div class="list">' +
           '<div class="list-row"><div class="grow"><div class="t">导出学习数据</div><div class="m">包含作答记录、错题、收藏、考试成绩</div></div>' +
             '<button class="btn btn-sm" data-act="export-data">导出 JSON</button></div>' +
+          '<div class="list-row"><div class="grow"><div class="t">导入学习数据</div><div class="m">从备份文件恢复；会先自动备份当前记录</div></div>' +
+            '<button class="btn btn-sm" data-act="import-data">选择文件</button></div>' +
           '<div class="list-row"><div class="grow"><div class="t">清空学习数据</div><div class="m">题目不会删除，只清空作答记录与统计</div></div>' +
             '<button class="btn btn-sm btn-danger" data-act="reset-data">清空</button></div>' +
           '<div class="list-row"><div class="grow"><div class="t">题库文件夹</div><div class="m mono small">' + esc(p.bankDir || '') + '</div></div>' +
@@ -1134,7 +1159,7 @@
       '<div class="small muted" style="line-height:2">' +
       '408 刷题 v' + esc(p.version || '1.0.0') + ' · Electron ' + esc(p.electron || '-') + ' · ' + esc(p.platform || '-') + '<br>' +
       '题库结构：数据结构 45 分 / 计算机组成原理 45 分 / 操作系统 35 分 / 计算机网络 25 分，总分 150 分，考试时间 180 分钟。<br>' +
-      '快捷键：练习中按 <span class="kbd">A</span>~<span class="kbd">F</span> 选项，<span class="kbd">Enter</span> 提交 / 下一题，<span class="kbd">←</span> <span class="kbd">→</span> 翻题。' +
+      '快捷键：练习中按 <span class="kbd">A</span>~<span class="kbd">F</span> 选项，<span class="kbd">1</span>~<span class="kbd">6</span> 选项，<span class="kbd">Enter</span> 提交 / 下一题，<span class="kbd">←</span> <span class="kbd">→</span> 翻题，<span class="kbd">F</span> 收藏本题，<span class="kbd">Esc</span> 关闭弹层。' +
       '</div></div>';
   }
 
@@ -1394,6 +1419,15 @@
           if (r && r.ok) U.toast('已导出');
           break;
         }
+        case 'import-data': {
+          const r = await Store.importState();
+          if (!r || r.canceled) break;
+          if (!r.ok) { U.toast(r.error || '导入失败'); break; }
+          app.state = await Store.loadState();
+          render();
+          U.toast('已导入：' + r.counts.progress + ' 题记录 / ' + r.counts.wrong + ' 错题 / ' + r.counts.days + ' 天');
+          break;
+        }
         case 'reset-data': {
           const ok = await U.confirmBox('清空学习数据？', '作答记录、错题本、收藏、考试成绩都会被清除，且不可恢复。建议先导出备份。', '确认清空');
           if (!ok) return;
@@ -1452,6 +1486,11 @@
           app.practice.idx--; render();
         } else if (e.key === 'ArrowRight' && app.practice.idx < app.practice.items.length - 1) {
           app.practice.idx++; render();
+        } else if (k === 'F') {
+          // F 收藏 / 取消收藏本题
+          e.preventDefault();
+          const btn = document.querySelector('[data-act="toggle-fav"]');
+          if (btn) btn.click();
         }
       } else if (app.route === 'exam' && app.exam) {
         const k = e.key.toUpperCase();

@@ -1,15 +1,28 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, protocol } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const { pathToFileURL } = require('node:url');
 const Core = require('./src/js/core.js');
 
 // 固定应用名，保证开发态与打包后学习数据落在同一目录（%APPDATA%/408-Quiz）
 app.setName('408-Quiz');
 
+// 题库图片走自定义协议，题库里的绝对路径在加载时改写成 quizimg://bank/...，换机器不裂图
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'quizimg',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
+}]);
+
 let win = null;
 let BANK_DIR = '';
 let STATE_FILE = '';
+let SNAPSHOT_FILE = '';
+let EVENTS_FILE = '';
 let MARKER = '';
+let BANK_URL_PREFIX = '';
+let STATE = null;      // 主进程持有的权威状态
+let SEQ = 0;           // 事件序号
+let EVENTS_SINCE_SNAPSHOT = 0;
 
 /* ---------------- 目录初始化 ---------------- */
 
@@ -25,8 +38,11 @@ function copyDefaults() {
 function initDirs() {
   const userData = app.getPath('userData');
   BANK_DIR = path.join(userData, 'bank');
-  STATE_FILE = path.join(userData, 'state.json');
+  STATE_FILE = path.join(userData, 'state.json');          // v1 旧文件，只读 + 迁移
+  SNAPSHOT_FILE = path.join(userData, 'snapshot.json');    // v2 快照
+  EVENTS_FILE = path.join(userData, 'events.jsonl');       // v2 作答事件日志
   MARKER = path.join(userData, '.initialized');
+  BANK_URL_PREFIX = pathToFileURL(BANK_DIR).href;
   if (!fs.existsSync(BANK_DIR)) fs.mkdirSync(BANK_DIR, { recursive: true });
   if (!fs.existsSync(MARKER)) {
     copyDefaults();
@@ -36,15 +52,36 @@ function initDirs() {
 
 /* ---------------- 题库读写 ---------------- */
 
-function normalizeList(list) {
+/**
+ * 把题库里写死的 file:///…/bank/… 图片地址换成 quizimg://bank/…
+ * 这样题库在别人机器上、或换了数据目录也不会裂图。
+ */
+function localizeMedia(q) {
+  const fix = (s) => {
+    let t = String(s == null ? '' : s);
+    if (!t || t.indexOf('file://') < 0) return t;
+    t = t.split(BANK_URL_PREFIX + '/').join('quizimg://bank/');
+    t = t.split(BANK_URL_PREFIX).join('quizimg://bank');
+    // 兼容 /bank/images 被重复拼的情况
+    return t.replace(/quizimg:\/\/bank\/bank\//g, 'quizimg://bank/');
+  };
+  q.stem = fix(q.stem);
+  q.explanation = fix(q.explanation);
+  q.answerText = fix(q.answerText);
+  q.images = (q.images || []).map(fix);
+  (q.options || []).forEach(o => { o.text = fix(o.text); });
+  return q;
+}
+
+function normalizeList(list, bankId) {
   const out = [];
   const seen = new Set();
   (list || []).forEach(raw => {
-    const r = Core.normalizeQuestion(raw);
+    const r = Core.normalizeQuestion(raw, { bankId: bankId });
     if (!r.question) return;
     if (seen.has(r.question.id)) return; // 去重
     seen.add(r.question.id);
-    out.push(r.question);
+    out.push(localizeMedia(r.question));
   });
   return out;
 }
@@ -59,9 +96,11 @@ function loadBank() {
       try {
         const text = fs.readFileSync(full, 'utf8');
         const parsed = Core.parseBankText(text);
-        const qs = normalizeList(parsed.questions);
+        const bankId = f.replace(/\.json$/i, '');
+        const qs = normalizeList(parsed.questions, bankId);
         files.push({
           file: f,
+          bankId: bankId,
           count: qs.length,
           size: fs.statSync(full).size,
           mtime: fs.statSync(full).mtime.toISOString(),
@@ -78,9 +117,134 @@ function loadBank() {
 }
 
 function saveStateAtomic(state) {
-  const tmp = STATE_FILE + '.tmp';
+  const tmp = SNAPSHOT_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
-  fs.renameSync(tmp, STATE_FILE);
+  fs.renameSync(tmp, SNAPSHOT_FILE);
+}
+
+/* ---------------- 状态引擎：快照 + 事件日志 ---------------- */
+
+function readJsonSafe(file) {
+  try {
+    if (!fs.existsSync(file)) return null;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) { return null; }
+}
+
+/** 迁移前备份旧 state.json，只备份一次，不覆盖上一次备份 */
+function backupLegacy() {
+  try {
+    if (!fs.existsSync(STATE_FILE)) return;
+    const bak = STATE_FILE + '.bak';
+    if (!fs.existsSync(bak)) fs.copyFileSync(STATE_FILE, bak);
+  } catch (e) { /* 备份失败不阻塞启动 */ }
+}
+
+function writeSnapshot() {
+  try {
+    STATE = Core.ensureState(STATE);
+    saveStateAtomic(STATE);
+    EVENTS_SINCE_SNAPSHOT = 0;
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 事件里自带的题目快照，重放时用来还原判分所需字段 */
+function qFromEvent(evt) {
+  return {
+    id: evt.qid,
+    subject: evt.subject || '未分类',
+    chapter: evt.chapter || '未分章',
+    type: evt.type || 'single',
+    answer: Array.isArray(evt.answer) ? evt.answer : [],
+    answerText: evt.answerText || '',
+    score: Number(evt.score) || 2
+  };
+}
+
+/** 重放事件日志：只处理快照之后（seq 更大）且未被计入的作答 */
+function replayEvents() {
+  if (!fs.existsSync(EVENTS_FILE)) return;
+  let lines = [];
+  try { lines = fs.readFileSync(EVENTS_FILE, 'utf8').split('\n'); } catch (e) { return; }
+  let applied = 0, skipped = 0;
+  lines.forEach(line => {
+    const t = line.trim();
+    if (!t) return;
+    let evt;
+    try { evt = JSON.parse(t); } catch (e) { return; }
+    if (!evt || evt.t !== 'answer' || !evt.qid) return;
+    if (Number(evt.seq || 0) <= Number(STATE.meta.seq || 0)) { skipped++; return; }
+    // 幂等：同一题同一时刻的作答已存在就跳过（快照已包含）
+    const p = STATE.progress[evt.qid];
+    if (p && Array.isArray(p.log) && p.log.some(l => l.ts === evt.ts)) {
+      STATE.meta.seq = Math.max(Number(STATE.meta.seq || 0), Number(evt.seq || 0));
+      skipped++;
+      return;
+    }
+    const resp = { choice: evt.choice || [], self: evt.self, ms: evt.ms };
+    Core.applyAnswer(STATE, qFromEvent(evt), resp, evt.score, evt.ts);
+    STATE.meta.seq = Math.max(Number(STATE.meta.seq || 0), Number(evt.seq || 0));
+    applied++;
+  });
+  if (applied) writeSnapshot();
+  return { applied: applied, skipped: skipped };
+}
+
+/**
+ * 启动时装载状态：
+ * 1) 有 snapshot.json 直接读；2) 否则读旧 state.json 并迁移；3) 都用事件日志补齐
+ */
+function loadStateEngine() {
+  const snap = readJsonSafe(SNAPSHOT_FILE);
+  if (snap) {
+    STATE = Core.ensureState(snap);
+  } else {
+    const legacy = readJsonSafe(STATE_FILE);
+    if (legacy) {
+      backupLegacy();
+      STATE = Core.migrateState(legacy);
+    } else {
+      STATE = Core.migrateState({});
+    }
+    writeSnapshot();
+  }
+  SEQ = Number(STATE.meta.seq || 0);
+  replayEvents();
+  SEQ = Number(STATE.meta.seq || 0);
+  return STATE;
+}
+
+/** 追加一条作答事件：先落盘日志，再更新内存状态 */
+function appendAnswer(evt) {
+  const e = evt || {};
+  if (!e.qid) return { ok: false, error: '缺少题目 ID' };
+  const ts = e.ts || new Date().toISOString();
+  const seq = ++SEQ;
+  const record = {
+    v: 2, t: 'answer', seq: seq, ts: ts,
+    qid: e.qid, bankId: e.bankId || '', subject: e.subject || '', chapter: e.chapter || '',
+    type: e.type || 'single', score: Number(e.score) || 2,
+    answer: Array.isArray(e.answer) ? e.answer : [],
+    answerText: e.answerText || '',
+    choice: Array.isArray(e.choice) ? e.choice : [],
+    self: e.self == null ? null : Number(e.self),
+    ms: Number(e.ms) > 0 ? Number(e.ms) : null
+  };
+  try {
+    fs.appendFileSync(EVENTS_FILE, JSON.stringify(record) + '\n', 'utf8');
+  } catch (err) {
+    return { ok: false, error: '写入日志失败：' + err.message };
+  }
+  const resp = { choice: record.choice, self: record.self, ms: record.ms };
+  const out = Core.applyAnswer(STATE, qFromEvent(record), resp, record.score, ts);
+  STATE = out.state;
+  STATE.meta.seq = seq;
+  EVENTS_SINCE_SNAPSHOT++;
+  if (EVENTS_SINCE_SNAPSHOT >= 50) writeSnapshot();
+  return { ok: true, seq: seq, result: out.result };
 }
 
 /* ---------------- IPC ---------------- */
@@ -137,18 +301,58 @@ function registerIpc() {
 
   ipcMain.handle('state:load', () => {
     try {
-      if (!fs.existsSync(STATE_FILE)) return Core.ensureState({});
-      const s = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-      return Core.ensureState(s);
+      if (!STATE) loadStateEngine();
+      return STATE;
     } catch (e) {
-      return Core.ensureState({});
+      return Core.migrateState({});
     }
   });
 
+  // 作答走事件日志（高频），其余改动（收藏、设置、交卷）仍走整体快照（低频）
+  ipcMain.handle('answer:log', (e, evt) => appendAnswer(evt));
+
   ipcMain.handle('state:save', (e, state) => {
     try {
-      saveStateAtomic(Core.ensureState(state));
+      const incoming = Core.ensureState(state || {});
+      const seq = Math.max(Number(STATE && STATE.meta && STATE.meta.seq ? STATE.meta.seq : 0), Number(incoming.meta.seq || 0));
+      incoming.meta = Object.assign({}, incoming.meta, { seq: seq });
+      STATE = incoming;
+      writeSnapshot();
       return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  // 导入学习记录：先备份当前快照，再迁移校验后替换
+  ipcMain.handle('state:import', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '导入学习记录',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['openFile']
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+    const file = r.filePaths[0];
+    const raw = readJsonSafe(file);
+    if (!raw) return { ok: false, error: '文件不是有效的 JSON' };
+    const payload = raw.state && typeof raw.state === 'object' ? raw.state : raw;
+    if (!payload || typeof payload !== 'object' || (!payload.progress && !payload.daily)) {
+      return { ok: false, error: '这不像是本程序导出的学习记录' };
+    }
+    try {
+      if (fs.existsSync(SNAPSHOT_FILE)) {
+        fs.copyFileSync(SNAPSHOT_FILE, SNAPSHOT_FILE + '.before-import');
+      }
+      STATE = Core.migrateState(payload);
+      STATE.meta = Object.assign({}, STATE.meta, { seq: SEQ });
+      writeSnapshot();
+      const counts = {
+        progress: Object.keys(STATE.progress || {}).length,
+        wrong: Object.keys(STATE.wrong || {}).length,
+        fav: Object.keys(STATE.fav || {}).length,
+        days: Object.keys(STATE.daily || {}).length
+      };
+      return { ok: true, counts: counts, from: payload.version || 1 };
     } catch (err) {
       return { ok: false, error: err.message };
     }
@@ -161,13 +365,27 @@ function registerIpc() {
       filters: [{ name: 'JSON', extensions: ['json'] }]
     });
     if (r.canceled || !r.filePath) return { ok: false };
-    fs.writeFileSync(r.filePath, JSON.stringify(state, null, 2), 'utf8');
+    const s = Core.ensureState(state || STATE || {});
+    const payload = {
+      app: '408-Quiz',
+      schemaVersion: Core.SCHEMA_VERSION,
+      bankVersion: (s.meta && s.meta.bankVersion) || '',
+      exportedAt: new Date().toISOString(),
+      questionCount: Object.keys(s.progress || {}).length,
+      state: s
+    };
+    fs.writeFileSync(r.filePath, JSON.stringify(payload, null, 2), 'utf8');
     return { ok: true, path: r.filePath };
   });
 
   ipcMain.handle('state:reset', () => {
     try {
-      if (fs.existsSync(STATE_FILE)) fs.unlinkSync(STATE_FILE);
+      [SNAPSHOT_FILE, EVENTS_FILE, STATE_FILE].forEach(f => {
+        if (f && fs.existsSync(f)) fs.unlinkSync(f);
+      });
+      STATE = Core.migrateState({});
+      SEQ = 0;
+      writeSnapshot();
       return { ok: true };
     } catch (e) { return { ok: false, error: e.message }; }
   });
@@ -211,6 +429,36 @@ function templateText(kind) {
   return [header, row1, row2].join('\n');
 }
 
+/* ---------------- 自定义协议：quizimg://bank/… ---------------- */
+
+function mimeOf(file) {
+  const ext = path.extname(file).toLowerCase();
+  const map = {
+    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+    '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
+    '.bmp': 'image/bmp'
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
+function registerProtocol() {
+  protocol.handle('quizimg', (request) => {
+    try {
+      const u = new URL(request.url);
+      const rel = decodeURIComponent(u.pathname || '/').replace(/^\/+/, '');
+      const full = path.normalize(path.join(BANK_DIR, rel));
+      if (!full.startsWith(path.normalize(BANK_DIR))) {
+        return new Response('forbidden', { status: 403 });
+      }
+      if (!fs.existsSync(full)) return new Response('not found', { status: 404 });
+      const data = fs.readFileSync(full);
+      return new Response(data, { headers: { 'content-type': mimeOf(full) } });
+    } catch (e) {
+      return new Response('error', { status: 500 });
+    }
+  });
+}
+
 /* ---------------- 窗口 ---------------- */
 
 function createWindow() {
@@ -247,10 +495,16 @@ if (!gotLock) {
   });
   app.whenReady().then(() => {
     initDirs();
+    registerProtocol();
+    loadStateEngine();
     registerIpc();
     Menu.setApplicationMenu(null);
     createWindow();
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('before-quit', () => { try { writeSnapshot(); } catch (e) { /* 忽略 */ } });
+  app.on('window-all-closed', () => {
+    try { writeSnapshot(); } catch (e) { /* 忽略 */ }
+    if (process.platform !== 'darwin') app.quit();
+  });
 }

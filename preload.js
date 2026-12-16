@@ -9,7 +9,9 @@ contextBridge.exposeInMainWorld('api', {
   pickBankFile: () => ipcRenderer.invoke('bank:pick'),
   loadState: () => ipcRenderer.invoke('state:load'),
   saveState: (state) => ipcRenderer.invoke('state:save', state),
+  logAnswer: (evt) => ipcRenderer.invoke('answer:log', evt),
   exportState: (state) => ipcRenderer.invoke('state:export', state),
+  importState: () => ipcRenderer.invoke('state:import'),
   resetState: () => ipcRenderer.invoke('state:reset'),
   saveTemplate: (kind) => ipcRenderer.invoke('template:save', kind)
 });

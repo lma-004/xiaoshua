@@ -43,12 +43,19 @@
 
   window.Store = {
     info, loadBank, loadState, saveState, flush,
+    /** 作答走事件日志：高频写入不再整份重写 state.json */
+    logAnswer: (evt) => {
+      assertApi();
+      try { return api.logAnswer(evt); }
+      catch (e) { return Promise.resolve({ ok: false, error: e.message }); }
+    },
     importText: (text, source) => api.importBank({ text: text, source: source }),
     deleteFile: (file) => api.deleteBank(file),
     openDir: () => api.openBankDir(),
     pickFile: () => api.pickBankFile(),
     saveTemplate: (kind) => api.saveTemplate(kind),
     exportState: (state) => api.exportState(state),
+    importState: () => api.importState(),
     resetState: () => api.resetState(),
     available: !!api
   };
