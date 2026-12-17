@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 小刷 · 应用图标：米白卡面 + 进度环 + 对勾 -->
+  <defs>
+    <linearGradient id="ring" x1="0.18" y1="0.06" x2="0.84" y2="0.94">
+      <stop offset="0" stop-color="#16324B"/>
+      <stop offset="0.52" stop-color="#2C5B86"/>
+      <stop offset="1" stop-color="#4C8DFF"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FCFBF8"/>
+      <stop offset="1" stop-color="#F4F1EA"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="232" fill="url(#card)"/>
+  <rect x="1.5" y="1.5" width="1021" height="1021" rx="231" fill="none" stroke="#E4DFD5" stroke-width="3"/>
+  <!-- 进度环：右侧留一段缺口 -->
+  <circle cx="512" cy="512" r="326" fill="none" stroke="url(#ring)" stroke-width="104"
+          stroke-linecap="round" stroke-dasharray="1758 290"
+          transform="rotate(-58 512 512)"/>
+  <!-- 对勾 -->
+  <path d="M372 522 L462 612 L662 402" fill="none" stroke="#16324B" stroke-width="104"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

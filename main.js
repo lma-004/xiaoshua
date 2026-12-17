@@ -4,8 +4,10 @@ const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const Core = require('./src/js/core.js');
 
-// 固定应用名，保证开发态与打包后学习数据落在同一目录（%APPDATA%/408-Quiz）
+// 固定应用名：软件对外叫「小刷」，但数据目录仍沿用 408-Quiz，
+// 否则改名后 userData 换到新目录，老用户的学习记录 / 错题本 / AI 配置会像被清空
 app.setName('408-Quiz');
+try { app.setAppUserModelId('com.xiaoshua.quiz'); } catch (e) { /* 只在 Windows 有意义 */ }
 
 // 题库图片走自定义协议，题库里的绝对路径在加载时改写成 quizimg://bank/...，换机器不裂图
 protocol.registerSchemesAsPrivileged([{
@@ -1180,7 +1182,8 @@ function createWindow() {
     minWidth: 1040,
     minHeight: 700,
     backgroundColor: '#f5f7fb',
-    title: '408 刷题',
+    title: '小刷',
+    icon: path.join(__dirname, 'build', 'icon.ico'),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

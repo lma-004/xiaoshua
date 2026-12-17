@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 小尺寸专用：闭合圆环 + 更粗的对勾，去掉缺口和细边框，16-48px 优先辨识度 -->
+  <defs>
+    <linearGradient id="ring" x1="0.2" y1="0.05" x2="0.85" y2="0.95">
+      <stop offset="0" stop-color="#14304A"/>
+      <stop offset="0.55" stop-color="#2A5680"/>
+      <stop offset="1" stop-color="#4C8DFF"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FCFBF8"/>
+      <stop offset="1" stop-color="#F3F0E8"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="232" fill="url(#card)"/>
+  <circle cx="512" cy="512" r="332" fill="none" stroke="url(#ring)" stroke-width="124"/>
+  <path d="M356 512 L462 620 L684 380" fill="none" stroke="#14304A" stroke-width="138"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

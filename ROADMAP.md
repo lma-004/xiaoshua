@@ -243,3 +243,15 @@ node tests/migrate.test.js
 | 复习间隔 | 盒子模型，答错回退 |
 | 模考 | 真卷配比，180 分钟 |
 | 洗牌 | 先扫描，歧义题整题不洗 |
+
+## 改名与换图标（2026-12-17 完成）
+
+对外名称从「408 刷题」改为 **小刷**，图标换成「进度环 + 对勾」（米白卡面，墨蓝到靛蓝渐变环）。
+
+1. 图标源文件 uild/icon.svg（256/128/64）+ uild/icon-small.svg（48/32/24/16 加粗版、闭合环），
+   	ools/make-icon.js 按目标尺寸原尺寸渲染 SVG（不缩放，边缘更干净），再手写 ICO 容器打包成 uild/icon.ico（7 个尺寸）；
+   同时导出 uild/icons/*.png 与 src/icon.png（侧栏用）
+2. 侧栏品牌位从纯文字方块换成应用图标 + 「小刷」+ 当前场景（考研 · 408 / 考公 · 行测）；窗口标题、document.title、设置页版本行一并改为小刷
+3. 打包：productName / exe / 便携版产物名改成 小刷，ppId 改 com.xiaoshua.quiz，iles 加上 uild/icon.ico
+4. **数据目录刻意不改**：pp.setName('408-Quiz') 保持原样，userData 仍是 %APPDATA%/408-Quiz，改名不会让老用户记录、错题本、AI 配置“消失”
+5. 交付：D:\刷题软件\小刷-1.0.0-win-x64.exe（106 MB）+ 更新后的使用说明

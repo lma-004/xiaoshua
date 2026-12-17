@@ -145,12 +145,7 @@
   }
   function sceneBrand() {
     const s = scene();
-    const names = C.sceneSubjects(app.scene, app.questions).map(x => x.name);
-    let sub;
-    if (!names.length) sub = s.tag;
-    else if (names.length > 3) sub = names.slice(0, 2).join(' · ') + ' 等 ' + names.length + ' 科';
-    else sub = names.join(' · ');
-    return { logo: s.logo || s.short, title: s.name, sub: sub };
+    return { logo: s.logo || s.short, title: '小刷', sub: s.name };
   }
 
   function renderNav() {
@@ -172,12 +167,12 @@
     const logo = document.getElementById('brandLogo');
     const title = document.getElementById('brandTitle');
     const sub = document.getElementById('brandSub');
-    if (logo) logo.textContent = b.logo;
+    if (logo && !logo.querySelector('img')) logo.textContent = b.logo;
     if (title) title.textContent = b.title;
     if (sub) sub.textContent = b.sub;
     const slot = document.getElementById('sceneSlot');
     if (slot) slot.innerHTML = sceneSwitcher();
-    document.title = b.title + ' · 刷题';
+    document.title = '小刷 · ' + b.sub;
   }
 
   /* ================= 路由 ================= */
@@ -1893,7 +1888,7 @@
     aiCard() +
     '<div class="card mt16"><div class="card-title">关于</div>' +
       '<div class="small muted" style="line-height:2">' +
-      '408 刷题 v' + esc(p.version || '1.0.0') + ' · Electron ' + esc(p.electron || '-') + ' · ' + esc(p.platform || '-') + '<br>' +
+      '小刷 v' + esc(p.version || '1.0.0') + ' · Electron ' + esc(p.electron || '-') + ' · ' + esc(p.platform || '-') + '<br>' +
       '题库结构：' + esc(scene().name) + ' · ' + esc(scene().exam.desc) + '<br>' +
       '快捷键：练习中按 <span class="kbd">A</span>~<span class="kbd">F</span> 选项，<span class="kbd">1</span>~<span class="kbd">6</span> 选项，<span class="kbd">Enter</span> 提交 / 下一题，<span class="kbd">←</span> <span class="kbd">→</span> 翻题，<span class="kbd">F</span> 收藏本题，<span class="kbd">Ctrl</span>+<span class="kbd">J</span> 打开 AI 小助手，<span class="kbd">Esc</span> 关闭弹层。' +
       '</div></div>';
@@ -2687,3 +2682,4 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();
+

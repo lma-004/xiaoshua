@@ -1,9 +1,9 @@
 {
-  "name": "kaoyan-408-quiz",
+  "name": "xiaoshua",
   "version": "1.0.0",
-  "description": "考研408刷题桌面程序：章节练习 / 今日复习 / 错题本 / 收藏 / 模拟考试 / 学习统计 / AI 小助手 / 题库导入",
+  "description": "小刷：考研 408 / 考公行测刷题桌面程序——章节练习 / 今日复习 / 错题本 / 收藏 / 模拟考试 / 学习统计 / AI 小助手 / 题库导入",
   "main": "main.js",
-  "author": "408 Quiz",
+  "author": "小刷",
   "license": "MIT",
   "private": true,
   "scripts": {
@@ -17,8 +17,8 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.kaoyan.quiz408",
-    "productName": "408刷题",
+    "appId": "com.xiaoshua.quiz",
+    "productName": "小刷",
     "directories": {
       "output": "release"
     },
@@ -28,6 +28,7 @@
       "preload.js",
       "src/**/*",
       "bank/**/*",
+      "build/icon.ico",
       "模板/**/*",
       "使用说明.md"
     ],
@@ -43,13 +44,13 @@
       ]
     },
     "portable": {
-      "artifactName": "408刷题-${version}-win-x64.exe",
+      "artifactName": "小刷-${version}-win-x64.exe",
       "requestExecutionLevel": "user"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "shortcutName": "408刷题"
+      "shortcutName": "小刷"
     }
   }
 }
