@@ -461,8 +461,10 @@
       examMinutes: 180,
       reviewCheck: true,
       targetScore: TARGET_SCORE_DEFAULT,
-      shuffleOptions: false
+      shuffleOptions: false,
+      bankDisabled: []
     }, s.settings || {});
+    if (!Array.isArray(s.settings.bankDisabled)) s.settings.bankDisabled = [];
     s.progress = s.progress || {};
     s.wrong = s.wrong || {};
     s.fav = s.fav || {};
@@ -1339,12 +1341,239 @@
     return done / ids.length;
   }
 
+  /* ---------------- 题库包（批次 8：manifest + items + groups + assets） ---------------- */
+
+  const PACK_SCHEMA = 1;
+
+  /** 名字 → 稳定的包 id（中文保留，符号转连字符） */
+  function slugify(str) {
+    const t = String(str == null ? '' : str).trim().toLowerCase();
+    const s = t.replace(/[^\w\u4e00-\u9fff]+/g, '-').replace(/^-+|-+$/g, '');
+    return s || ('pack-' + hash(t));
+  }
+
+  /** 包清单：缺字段全部给默认值，保证每份包都有 id / 名称 / 版本 */
+  function normalizeManifest(raw, ctx) {
+    const m = (raw && typeof raw === 'object') ? raw : {};
+    const c = ctx || {};
+    const name = String(m.name || m.title || c.name || '未命名题库').trim() || '未命名题库';
+    const version = String(m.version != null && String(m.version).trim() !== '' ? m.version : '1').trim();
+    return {
+      schemaVersion: PACK_SCHEMA,
+      id: slugify(m.id || c.id || name),
+      name: name,
+      version: version,
+      subject: String(m.subject || c.subject || '').trim(),
+      author: String(m.author || '').trim(),
+      description: String(m.description || m.desc || c.description || '').trim(),
+      tags: Array.isArray(m.tags) ? m.tags.map(String) : String(m.tags || '').split(/[,，\s]+/).filter(Boolean),
+      bankVersion: String(m.bankVersion || m.bank_version || '').trim(),
+      createdAt: String(m.createdAt || m.created_at || nowISO()),
+      updatedAt: nowISO(),
+      source: String(c.source || m.source || '').trim()
+    };
+  }
+
+  /** 包里的 items + groups → 归一化题目；材料按 groupId 拼到题干前面 */
+  function packToQuestions(items, manifest, groups) {
+    const man = normalizeManifest(manifest || {});
+    const gmap = {};
+    (Array.isArray(groups) ? groups : []).forEach(g => {
+      if (!g || typeof g !== 'object') return;
+      const gid = String(g.id || g.key || '').trim();
+      if (!gid) return;
+      const material = String(g.material || g.title || g.text || '').trim();
+      if (material) gmap[gid] = material;
+    });
+    const questions = [], errors = [];
+    (Array.isArray(items) ? items : []).forEach((raw, i) => {
+      if (!raw || typeof raw !== 'object') { errors.push('第 ' + (i + 1) + ' 题：不是对象'); return; }
+      const src = Object.assign({}, raw);
+      const gid = String(src.groupId || src.group || '').trim();
+      const material = gid && gmap[gid] ? gmap[gid] : String(src.material || '').trim();
+      if (material && String(src.stem || '').indexOf(material.slice(0, 12)) < 0) {
+        src.stem = '【材料】' + material + '\n\n' + String(src.stem || '');
+      }
+      if (!src.subject && man.subject) src.subject = man.subject;
+      const res = normalizeQuestion(src, { bankId: man.id });
+      if (!res.question) { errors.push('第 ' + (i + 1) + ' 题：' + res.errors.join('；')); return; }
+      res.question.packId = man.id;
+      res.question.groupId = gid || res.question.groupId || '';
+      questions.push(res.question);
+    });
+    return { questions: questions, errors: errors };
+  }
+
+  /* ---------------- Markdown 题库 ---------------- */
+
+  const MD_OPT_RE = /^\s*(?:[-*]\s*)?\(?([A-Fa-f])\)?\s*[.、．:：)）]\s*(.+)$/;
+
+  /** Markdown 单块 → 一道题；识别 @科目：/答案：/解析：/A. 选项 这些行 */
+  function mdBlockToQuestion(block, ctx) {
+    const c = ctx || {};
+    const head = String((block && block.head) || '');
+    const meta = {
+      subject: c.subject || '', chapter: c.chapter || '', type: '',
+      difficulty: c.difficulty || '', score: c.score || '', tags: []
+    };
+    const headType = head.match(/【(单选|多选|判断|填空|综合|简答|计算|记忆卡)】|\[(单选|多选|判断|填空|综合|简答|计算|记忆卡)\]/);
+    if (headType) meta.type = headType[1] || headType[2];
+    const stemLines = [], options = [], expl = [];
+    let answer = '', mode = 'stem';
+    (block.lines || []).forEach(rawLine => {
+      const line = String(rawLine).replace(/\s+$/, '');
+      if (!line.trim()) { if (mode === 'stem' && stemLines.length) stemLines.push(''); return; }
+      const km = line.match(/^\s*[@【\[]?\s*(科目|学科|章节|章|题型|类型|难度|分值|标签|考点|答案|正确答案|参考答案|正解|解析|分析|详解)\s*[】\]]?\s*[:：]\s*(.*)$/);
+      if (km) {
+        const k = km[1], v = km[2].trim();
+        if (/^(答案|正确答案|正解|参考答案)$/.test(k)) { answer = v; mode = 'answer'; return; }
+        if (/^(解析|分析|详解)$/.test(k)) { mode = 'expl'; if (v) expl.push(v); return; }
+        if (/^(科目|学科)$/.test(k)) { meta.subject = v; return; }
+        if (/^(章节|章)$/.test(k)) { meta.chapter = v; return; }
+        if (/^(题型|类型)$/.test(k)) { meta.type = v; return; }
+        if (k === '难度') { meta.difficulty = v; return; }
+        if (k === '分值') { meta.score = v; return; }
+        if (/^(标签|考点)$/.test(k)) { meta.tags = v.split(/[,，、\s]+/).filter(Boolean); return; }
+      }
+      const opt = line.match(MD_OPT_RE);
+      if (opt && (mode === 'stem' || mode === 'opt')) {
+        options.push({ key: opt[1].toUpperCase(), text: opt[2].trim() });
+        mode = 'opt';
+        return;
+      }
+      if (mode === 'expl') { expl.push(line); return; }
+      if (mode === 'answer') { if (!answer) answer = line.trim(); else expl.push(line); return; }
+      stemLines.push(line);
+    });
+
+    const stem = stemLines.join('\n').trim() || String(head || '')
+      .replace(/^\s*\d+\s*[.、)）]\s*/, '')
+      .replace(/【[^】]*】|\[[^\]]*\]/g, '')
+      .trim();
+    const explanation = expl.join('\n').trim();
+    const letters = answer.replace(/[^A-Fa-f]/g, '');
+    let type = meta.type ? normalizeType(meta.type) : '';
+    if (!type) type = options.length ? (letters.length > 1 ? 'multiple' : 'single') : 'essay';
+    const raw = {
+      subject: meta.subject, chapter: meta.chapter, type: type, stem: stem,
+      options: options, difficulty: meta.difficulty, score: meta.score, tags: meta.tags
+    };
+    if (type === 'single' || type === 'multiple' || type === 'judge') raw.answer = answer || letters;
+    else raw.answerText = answer || explanation;
+    raw.explanation = explanation;
+    return normalizeQuestion(raw, {});
+  }
+
+  /** Markdown 题库：按 ## / ### 标题切题，没有标题就整篇当一题 */
+  function parseMarkdownBank(text, ctx) {
+    const questions = [], errors = [];
+    const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+    const blocks = [];
+    let cur = null;
+    lines.forEach(l => {
+      if (/^\s*#{1,4}\s+\S/.test(l)) {
+        cur = { head: l.replace(/^\s*#{1,4}\s+/, '').trim(), lines: [] };
+        blocks.push(cur);
+        return;
+      }
+      if (!cur) { cur = { head: '', lines: [] }; blocks.push(cur); }
+      cur.lines.push(l);
+    });
+    if (!blocks.length) return { questions: [], errors: ['内容为空'] };
+    blocks.forEach((b, i) => {
+      // 只有标题、下面什么都没有的块按“文档标题”跳过
+      if ((b.lines || []).every(l => !String(l).trim())) return;
+      const res = mdBlockToQuestion(b, ctx);
+      if (res && res.question) questions.push(res.question);
+      else errors.push('第 ' + (i + 1) + ' 段：' + ((res && res.errors) || ['无法解析']).join('；'));
+    });
+    if (!questions.length && !errors.length) errors.push('没有解析出题目，检查一下格式');
+    return { questions: questions, errors: errors };
+  }
+
+  /** 猜格式：JSON / Markdown / CSV */
+  function detectFormat(text, name) {
+    const s = String(text || '').trim();
+    const n = String(name || '').toLowerCase();
+    if (/\.md$|\.markdown$/.test(n)) return 'markdown';
+    if (/\.csv$/.test(n)) return 'csv';
+    if (s[0] === '{' || s[0] === '[') return 'json';
+    if (/^#{1,4}\s+\S/m.test(s) || /(^|\n)\s*(答案|解析)\s*[:：]/.test(s)) return 'markdown';
+    if (s.indexOf(',') > 0 && /\n/.test(s)) return 'csv';
+    return 'json';
+  }
+
+  /** 文件名 → 包名：去掉扩展名，"我的题库.md" → "我的题库" */
+  function stripExt(name) {
+    return String(name || '').replace(/\.(json|csv|md|markdown|txt)$/i, '').trim();
+  }
+
+  /**
+   * 统一入口：一段文本 → 题库包（兼容旧题库 / Markdown / CSV）
+   * @returns {{kind, manifest, groups, questions, errors, warnings}}
+   */
+  function parsePack(text, ctx) {
+    const c = Object.assign({}, ctx || {});
+    c.name = stripExt(c.name) || c.name;
+    const s = String(text || '').trim();
+    const out = { kind: 'unknown', manifest: null, groups: [], questions: [], errors: [], warnings: [] };
+    if (!s) { out.errors.push('内容为空'); return out; }
+
+    if (s[0] !== '{' && s[0] !== '[') {
+      if (detectFormat(s, c.name) === 'csv') {
+        const r = csvToQuestions(s);
+        out.kind = 'csv';
+        out.manifest = normalizeManifest({ name: c.name, subject: c.subject }, c);
+        out.questions = r.questions.map(q => Object.assign(q, { packId: out.manifest.id }));
+        out.errors = r.errors;
+        return out;
+      }
+      const md = parseMarkdownBank(s, c);
+      out.kind = 'markdown';
+      out.manifest = normalizeManifest({ name: c.name, subject: c.subject }, c);
+      out.questions = md.questions.map(q => Object.assign(q, { packId: out.manifest.id }));
+      out.errors = md.errors;
+      return out;
+    }
+
+    let data;
+    try { data = JSON.parse(s); } catch (e) { out.errors.push('JSON 格式错误：' + e.message); return out; }
+    const isPack = data && typeof data === 'object' && !Array.isArray(data) && (data.manifest || data.items);
+    if (isPack) {
+      out.kind = 'pack';
+      out.manifest = normalizeManifest(data.manifest || {}, c);
+      out.groups = Array.isArray(data.groups) ? data.groups : [];
+      const r = packToQuestions(data.items || [], out.manifest, out.groups);
+      out.questions = r.questions;
+      out.errors = out.errors.concat(r.errors);
+      if (!out.questions.length && !r.errors.length) out.errors.push('包里没有题目（items 为空）');
+      return out;
+    }
+    out.kind = 'legacy';
+    out.manifest = normalizeManifest({ name: c.name, subject: c.subject }, c);
+    const legacy = parseBankText(s);
+    out.questions = legacy.questions.map(q => Object.assign(q, { packId: out.manifest.id }));
+    out.errors = legacy.errors;
+    return out;
+  }
+
+  /** 包概览：题数、科目分布、题型分布 */
+  function packStats(questions) {
+    const subs = {}, types = {};
+    (questions || []).forEach(q => {
+      subs[q.subject] = (subs[q.subject] || 0) + 1;
+      types[q.type] = (types[q.type] || 0) + 1;
+    });
+    return { total: (questions || []).length, subjects: subs, types: types };
+  }
+
   return {
     SUBJECTS, SUBJECT_NAMES, TYPE_LABELS, BOX_INTERVALS, CHECK_INTERVAL, REASONS, REASON_LABEL,
-    SCHEMA_VERSION, DEFAULT_SCENE, DEFAULT_BANK,
+    SCHEMA_VERSION, DEFAULT_SCENE, DEFAULT_BANK, PACK_SCHEMA,
     dateStr, nowISO, hash, shuffle, subjectMeta, normalizeType,
     normalizeOptions, normalizeAnswer, normalizeQuestion,
     parseCSV, csvToQuestions, parseBankText,
+    slugify, normalizeManifest, packToQuestions, parseMarkdownBank, mdBlockToQuestion, detectFormat, parsePack, packStats, stripExt,
     pickQuestions, buildPaper, judge, sameSet,
     ensureState, migrateState, nextDue, applyAnswer, computeStats, masteryRate, mulberry32,
     applySignal, setReason, markMastered, forgetQuestion, dueDiff, reviewQueue, chapterStats, pickSupplement, reasonStats,

@@ -19,6 +19,7 @@ let STATE_FILE = '';
 let SNAPSHOT_FILE = '';
 let EVENTS_FILE = '';
 let MARKER = '';
+let PACK_STATE_FILE = '';
 let BANK_URL_PREFIX = '';
 let STATE = null;      // 主进程持有的权威状态
 let SEQ = 0;           // 事件序号
@@ -60,6 +61,7 @@ function initDirs() {
   AI_FILE = path.join(userData, 'ai.json');                // AI 配置（BYOK，含 Key，不进学习数据）
   USAGE_FILE = path.join(userData, 'ai-usage.json');       // AI 用量账本（只有 token 和钱，没有对话内容）
   MARKER = path.join(userData, '.initialized');
+  PACK_STATE_FILE = path.join(userData, 'pack-state.json');  // 停用的题库包 id（与学习数据分开）
   BANK_URL_PREFIX = pathToFileURL(BANK_DIR).href;
   if (!fs.existsSync(BANK_DIR)) fs.mkdirSync(BANK_DIR, { recursive: true });
   if (!fs.existsSync(MARKER)) {
@@ -104,6 +106,186 @@ function normalizeList(list, bankId) {
   return out;
 }
 
+/* ---------------- 题库包（packs/<id>/…） ---------------- */
+
+function packsDir() { return path.join(BANK_DIR, 'packs'); }
+
+function listPackDirs() {
+  const d = packsDir();
+  if (!fs.existsSync(d)) return [];
+  try {
+    return fs.readdirSync(d, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => path.join(d, e.name));
+  } catch (e) { return []; }
+}
+
+function readJsonl(file, def) {
+  try {
+    if (!fs.existsSync(file)) return def;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) { return def; }
+}
+
+function readPackAt(dir) {
+  return {
+    dir: dir,
+    manifest: readJsonl(path.join(dir, 'manifest.json'), {}),
+    items: readJsonl(path.join(dir, 'items.json'), []),
+    groups: readJsonl(path.join(dir, 'groups.json'), [])
+  };
+}
+
+function walkFiles(dir) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  const walk = (d) => {
+    fs.readdirSync(d, { withFileTypes: true }).forEach(e => {
+      const full = path.join(d, e.name);
+      if (e.isDirectory()) walk(full);
+      else out.push(full);
+    });
+  };
+  try { walk(dir); } catch (e) { }
+  return out;
+}
+
+function countAssets(dir) { return walkFiles(path.join(dir, 'assets')).length; }
+
+function packSize(dir) {
+  return walkFiles(dir).reduce((n, f) => { try { return n + fs.statSync(f).size; } catch (e) { return n; } }, 0);
+}
+
+function packMtime(dir) {
+  try {
+    const f = path.join(dir, 'manifest.json');
+    return fs.statSync(fs.existsSync(f) ? f : dir).mtime.toISOString();
+  } catch (e) { return new Date().toISOString(); }
+}
+
+/** 包内相对图片 assets/x.png → quizimg://bank/packs/<id>/assets/x.png */
+function fixPackMedia(q, packId) {
+  const base = 'quizimg://bank/packs/' + encodeURIComponent(packId) + '/';
+  const fix = (s) => {
+    let t = String(s == null ? '' : s);
+    if (!t || t.indexOf('assets/') < 0) return t;
+    t = t.replace(/(!\[[^\]]*\]\()assets\//g, '$1' + base + 'assets/');
+    t = t.replace(/(["'(])assets\//g, '$1' + base + 'assets/');
+    return t;
+  };
+  q.stem = fix(q.stem);
+  q.explanation = fix(q.explanation);
+  q.answerText = fix(q.answerText);
+  q.images = (q.images || []).map(x => (String(x).indexOf('assets/') === 0 ? base + x : fix(x)));
+  (q.options || []).forEach(o => { o.text = fix(o.text); });
+  return q;
+}
+
+/** 停用的题库包 id 列表：单独存一个文件，避免被渲染层的整份 state 覆盖 */
+function readPackState() {
+  const j = readJsonSafe(PACK_STATE_FILE);
+  if (j && Array.isArray(j.disabled)) return j.disabled.map(String);
+  // 早期版本把停用列表放在 settings 里，读一次做迁移
+  const legacy = (STATE && STATE.settings && Array.isArray(STATE.settings.bankDisabled)) ? STATE.settings.bankDisabled.map(String) : [];
+  if (legacy.length) writePackState(legacy);
+  return legacy;
+}
+
+function writePackState(list) {
+  try {
+    fs.writeFileSync(PACK_STATE_FILE, JSON.stringify({ disabled: Array.from(new Set(list || [])) }, null, 2), 'utf8');
+    return true;
+  } catch (e) { return false; }
+}
+
+function disabledPacks() { return readPackState(); }
+
+function setPackEnabled(packId, enabled) {
+  const list = new Set(readPackState());
+  if (enabled) list.delete(packId); else list.add(packId);
+  writePackState(Array.from(list));
+  return { ok: true, enabled: enabled, disabled: Array.from(list) };
+}
+
+/** 把一份解析好的包写到 bank/packs/<id>/，返回写了多少题 */
+function writePack(payload) {
+  const p = payload || {};
+  const text = String(p.text || '');
+  const dirSrc = p.dir ? String(p.dir) : '';
+  let parsed;
+  if (dirSrc) {
+    const pack = readPackAt(dirSrc);
+    const man = Core.normalizeManifest(pack.manifest, { name: path.basename(dirSrc) });
+    const r = Core.packToQuestions(pack.items, man, pack.groups);
+    parsed = { manifest: man, questions: r.questions, groups: pack.groups, items: pack.items, errors: r.errors, kind: 'dir' };
+  } else {
+    parsed = Core.parsePack(text, { name: p.name || '导入题库' });
+  }
+  if (!parsed.questions.length) {
+    return { ok: false, added: 0, errors: (parsed.errors || []).slice(0, 20), message: '没有可导入的题目' };
+  }
+  let man = Core.normalizeManifest(parsed.manifest || {}, { name: p.name || '导入题库' });
+  if (p.mode === 'copy') man = Core.normalizeManifest(Object.assign({}, man, { id: man.id + '-' + Date.now().toString(36), name: man.name + '（副本）' }), {});
+  man.importedAt = new Date().toISOString();
+  if (p.source) man.source = String(p.source);
+  const dir = path.join(packsDir(), man.id.replace(/[\\/:*?"<>|]/g, '_'));
+  fs.mkdirSync(dir, { recursive: true });
+
+  // items：优先写回原始 items（保留 groupId 等自定义字段），否则用归一化后的题目
+  let items;
+  if (dirSrc && Array.isArray(parsed.items)) {
+    items = parsed.items.map(it => Object.assign({}, it));
+  } else {
+    items = parsed.questions.map(q => ({
+      id: q.id, subject: q.subject, chapter: q.chapter, type: q.type, stem: q.stem,
+      options: q.options.map(o => ({ key: o.key, text: o.text })),
+      answer: q.answer, answerText: q.answerText || '', explanation: q.explanation || '',
+      difficulty: q.difficulty, score: q.score, tags: q.tags || []
+    }));
+  }
+  const groups = Array.isArray(parsed.groups) ? parsed.groups : [];
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(man, null, 2), 'utf8');
+  fs.writeFileSync(path.join(dir, 'items.json'), JSON.stringify(items, null, 2), 'utf8');
+  fs.writeFileSync(path.join(dir, 'groups.json'), JSON.stringify(groups, null, 2), 'utf8');
+  if (dirSrc) {
+    const srcAssets = path.join(dirSrc, 'assets');
+    if (fs.existsSync(srcAssets)) {
+      const copyDir = (from, to) => {
+        fs.mkdirSync(to, { recursive: true });
+        fs.readdirSync(from, { withFileTypes: true }).forEach(e => {
+          const a = path.join(from, e.name), b = path.join(to, e.name);
+          if (e.isDirectory()) copyDir(a, b); else fs.copyFileSync(a, b);
+        });
+      };
+      try { copyDir(srcAssets, path.join(dir, 'assets')); } catch (e) { }
+    }
+  }
+  // 重新启用（覆盖导入时如果之前被停用，导入即视为要用）
+  setPackEnabled(man.id, true);
+  return { ok: true, added: parsed.questions.length, id: man.id, name: man.name, errors: (parsed.errors || []).slice(0, 20) };
+}
+
+/** 预览摘要：题数、科目/题型分布、前 5 道样题、错误 */
+function previewOf(parsed, extra) {
+  const qs = (parsed && parsed.questions) || [];
+  const stats = Core.packStats(qs);
+  const sample = qs.slice(0, 5).map(q => ({
+    stem: String(q.stem || '').replace(/\s+/g, ' ').slice(0, 80),
+    subject: q.subject, chapter: q.chapter, type: q.type,
+    answer: (q.answer || []).join('') || String(q.answerText || '').slice(0, 20),
+    options: (q.options || []).length
+  }));
+  return {
+    ok: qs.length > 0,
+    kind: parsed && parsed.kind,
+    manifest: (parsed && parsed.manifest) || null,
+    name: (extra && extra.name) || '',
+    count: qs.length,
+    stats: stats,
+    sample: sample,
+    errors: ((parsed && parsed.errors) || []).slice(0, 20),
+    warnings: ((parsed && parsed.warnings) || []).slice(0, 20)
+  };
+}
+
 function loadBank() {
   const files = [];
   const questions = [];
@@ -118,6 +300,7 @@ function loadBank() {
         const qs = normalizeList(parsed.questions, bankId);
         files.push({
           file: f,
+          kind: 'file',
           bankId: bankId,
           count: qs.length,
           size: fs.statSync(full).size,
@@ -131,7 +314,40 @@ function loadBank() {
       }
     });
   }
-  return { questions, files, errors, bankDir: BANK_DIR };
+  // 题库包：bank/packs/<包 id>/{manifest,items,groups}.json + assets/
+  const disabled = disabledPacks();
+  listPackDirs().forEach(dir => {
+    const name = path.basename(dir);
+    try {
+      const pack = readPackAt(dir);
+      const man = Core.normalizeManifest(pack.manifest, { name: name, id: name });
+      const parsed = Core.packToQuestions(pack.items, man, pack.groups);
+      const qs = parsed.questions.map(q => localizeMedia(fixPackMedia(q, name)));
+      const enabled = disabled.indexOf(man.id) < 0;
+      files.push({
+        file: name,
+        kind: 'pack',
+        bankId: man.id,
+        id: man.id,
+        name: man.name,
+        version: man.version,
+        author: man.author,
+        description: man.description,
+        bankVersion: man.bankVersion,
+        count: qs.length,
+        size: packSize(dir),
+        assets: countAssets(dir),
+        mtime: packMtime(dir),
+        subjects: Array.from(new Set(qs.map(q => q.subject))),
+        enabled: enabled
+      });
+      if (enabled) qs.forEach(q => { if (!questions.find(x => x.id === q.id)) questions.push(q); });
+      parsed.errors.slice(0, 5).forEach(e => errors.push(man.name + '：' + e));
+    } catch (e) {
+      errors.push(name + ' 题库包读取失败：' + e.message);
+    }
+  });
+  return { questions, files, errors, bankDir: BANK_DIR, packsDir: packsDir() };
 }
 
 function saveStateAtomic(state) {
@@ -317,6 +533,82 @@ function registerIpc() {
     return { ok: true, name: path.basename(file), text: fs.readFileSync(file, 'utf8') };
   });
 
+  ipcMain.handle('pack:pickFile', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '选择题库文件（JSON / CSV / Markdown）',
+      filters: [{ name: '题库文件', extensions: ['json', 'csv', 'md', 'markdown', 'txt'] }],
+      properties: ['openFile']
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false };
+    const file = r.filePaths[0];
+    return { ok: true, path: file, name: path.basename(file), text: fs.readFileSync(file, 'utf8') };
+  });
+
+  ipcMain.handle('pack:pickDir', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '选择题库包文件夹（里面有 manifest.json / items.json）',
+      properties: ['openDirectory']
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false };
+    return { ok: true, path: r.filePaths[0], name: path.basename(r.filePaths[0]) };
+  });
+
+  ipcMain.handle('pack:preview', (e, payload) => {
+    const p = payload || {};
+    const parsed = Core.parsePack(String(p.text || ''), { name: p.name || '导入题库' });
+    return previewOf(parsed, { name: p.name });
+  });
+
+  ipcMain.handle('pack:previewDir', (e, dir) => {
+    const src = String(dir || '');
+    if (!src || !fs.existsSync(src)) return { ok: false, error: '文件夹不存在' };
+    const pack = readPackAt(src);
+    const man = Core.normalizeManifest(pack.manifest, { name: path.basename(src) });
+    const r = Core.packToQuestions(pack.items, man, pack.groups);
+    const parsed = { kind: 'dir', manifest: man, questions: r.questions, groups: pack.groups, errors: r.errors };
+    const out = previewOf(parsed, { name: path.basename(src) });
+    out.assets = walkFiles(path.join(src, 'assets')).length;
+    return out;
+  });
+
+  ipcMain.handle('pack:commit', (e, payload) => writePack(payload || {}));
+
+  ipcMain.handle('pack:setEnabled', (e, payload) => {
+    const p = payload || {};
+    if (!p.id) return { ok: false, error: '缺少包 id' };
+    return setPackEnabled(String(p.id), p.enabled !== false);
+  });
+
+  ipcMain.handle('pack:delete', (e, id) => {
+    const dir = path.join(packsDir(), String(id || '').replace(/[\\/:*?"<>|]/g, '_'));
+    if (!fs.existsSync(dir)) return { ok: false, error: '题库包不存在' };
+    fs.rmSync(dir, { recursive: true, force: true });
+    writePackState(readPackState().filter(x => x !== id));
+    return { ok: true };
+  });
+
+  ipcMain.handle('pack:export', async (e, id) => {
+    const dir = path.join(packsDir(), String(id || '').replace(/[\\/:*?"<>|]/g, '_'));
+    if (!fs.existsSync(dir)) return { ok: false, error: '题库包不存在' };
+    const pack = readPackAt(dir);
+    const man = Core.normalizeManifest(pack.manifest, { name: path.basename(dir) });
+    const out = { manifest: man, groups: pack.groups, items: pack.items };
+    const r = await dialog.showSaveDialog(win, {
+      title: '导出题库包',
+      defaultPath: (man.name || '题库包') + '-' + man.version + '.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    });
+    if (r.canceled || !r.filePath) return { ok: false };
+    fs.writeFileSync(r.filePath, JSON.stringify(out, null, 2), 'utf8');
+    return { ok: true, path: r.filePath };
+  });
+
+  ipcMain.handle('pack:openDir', async () => {
+    fs.mkdirSync(packsDir(), { recursive: true });
+    await shell.openPath(packsDir());
+    return { ok: true };
+  });
+
   ipcMain.handle('state:load', () => {
     try {
       if (!STATE) loadStateEngine();
@@ -486,11 +778,17 @@ function registerIpc() {
   });
 
   ipcMain.handle('template:save', async (e, kind) => {
-    const isCsv = kind !== 'json';
+    const map = {
+      csv: { name: '题库模板.csv', ext: 'csv' },
+      json: { name: '题库模板.json', ext: 'json' },
+      pack: { name: '题库包模板.json', ext: 'json' },
+      markdown: { name: '题库模板.md', ext: 'md' }
+    };
+    const m = map[kind] || map.csv;
     const r = await dialog.showSaveDialog(win, {
       title: '保存题库模板',
-      defaultPath: isCsv ? '题库模板.csv' : '题库模板.json',
-      filters: [{ name: isCsv ? 'CSV' : 'JSON', extensions: [isCsv ? 'csv' : 'json'] }]
+      defaultPath: m.name,
+      filters: [{ name: m.ext.toUpperCase(), extensions: [m.ext] }]
     });
     if (r.canceled || !r.filePath) return { ok: false };
     fs.writeFileSync(r.filePath, '\uFEFF' + templateText(kind), 'utf8');
@@ -499,6 +797,60 @@ function registerIpc() {
 }
 
 function templateText(kind) {
+  if (kind === 'pack') {
+    const pack = {
+      manifest: {
+        id: 'my-pack', name: '我的题库', version: '1', subject: '数据结构',
+        author: '我', description: '一句话说明这份题库是什么', tags: ['自建']
+      },
+      groups: [{ id: 'g1', material: '两道题共用的一段材料（可选）' }],
+      items: [
+        {
+          subject: '数据结构', chapter: '线性表', type: 'single',
+          stem: '在长度为 n 的顺序表中，删除第 i 个元素需要移动的元素个数是（　）。',
+          options: ['n-i', 'n-i+1', 'n-i-1', 'i'], answer: 'A',
+          explanation: '删除后第 i+1～n 个元素前移一位，共 n-i 个。', difficulty: 1, score: 2, tags: ['顺序表']
+        },
+        {
+          groupId: 'g1', subject: '操作系统', chapter: '内存管理', type: 'multiple',
+          stem: '关于分页存储管理，下列说法正确的是（　）。',
+          options: ['页内地址位数由页大小决定', '页表项数由逻辑地址空间和页大小决定', '页表一定常驻内存'],
+          answer: 'AB', explanation: '页表可以部分在内存外（多级页表/虚拟内存）。', difficulty: 2, score: 2
+        }
+      ]
+    };
+    return JSON.stringify(pack, null, 2);
+  }
+  if (kind === 'markdown') {
+    return [
+      '# 我的题库（Markdown）',
+      '',
+      '## 1. 【单选】在长度为 n 的顺序表中，删除第 i 个元素需要移动的元素个数是（　）',
+      '@科目：数据结构',
+      '@章节：线性表',
+      'A. n-i',
+      'B. n-i+1',
+      'C. n-i-1',
+      'D. i',
+      '答案：A',
+      '解析：删除后第 i+1～n 个元素前移一位，共 n-i 个。',
+      '',
+      '## 2. 【多选】关于分页存储管理，下列说法正确的是（　）',
+      '@科目：操作系统',
+      '@章节：内存管理',
+      'A. 页内地址位数由页大小决定',
+      'B. 页表项数由逻辑地址空间和页大小决定',
+      'C. 页表一定常驻内存',
+      '答案：AB',
+      '解析：页表可以部分在外存，多级页表按需调入。',
+      '',
+      '## 3. 【综合】简述进程与线程的区别（至少三点）',
+      '@科目：操作系统',
+      '@章节：进程与线程',
+      '参考答案：①资源分配单位与调度单位不同；②地址空间共享关系不同；③切换开销不同。',
+      '解析：评分看是否提到资源、地址空间、切换代价三点。'
+    ].join('\n');
+  }
   if (kind === 'json') {
     const sample = [
       {

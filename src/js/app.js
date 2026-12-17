@@ -19,6 +19,7 @@
     ai: { config: null, hasKey: false },
     setup: { subjects: [], chapters: [], count: 20, order: 'random', scope: 'all', year: '' },
     bankText: '',
+    packWizard: { step: 0 },
     bootError: null
   };
 
@@ -1525,55 +1526,176 @@
       '<div class="list mt16" id="searchResults">' + searchResultsHtml() + '</div></div>';
   }
 
-  /* ================= 题库管理 ================= */
+  /* ================= 题库管理（批次 8：题库包） ================= */
+
+  function packList() {
+    return (app.bank.files || []).filter(f => f.kind === 'pack');
+  }
+
+  function legacyFiles() {
+    return (app.bank.files || []).filter(f => f.kind !== 'pack');
+  }
+
+  function fmtSize(n) {
+    if (!n) return '0 B';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  function packRow(f) {
+    const subs = (f.subjects || []).join('、') || '未分类';
+    return '<div class="list-row pack-row' + (f.enabled === false ? ' off' : '') + '">' +
+      '<div class="grow">' +
+        '<div class="t"><b>' + esc(f.name || f.id || f.file) + '</b>' +
+          '<span class="tag tag-subject" style="margin-left:8px">v' + esc(f.version || '1') + '</span>' +
+          (f.enabled === false ? '<span class="tag" style="margin-left:6px;background:#fee2e2;color:#991b1b">已停用</span>' : '') +
+        '</div>' +
+        '<div class="m">' + f.count + ' 题 · ' + esc(subs) + ' · ' + fmtSize(f.size) +
+          (f.assets ? ' · ' + f.assets + ' 张图' : '') + ' · ' + U.dateTime(f.mtime) + '</div>' +
+        (f.description ? '<div class="m small muted" style="margin-top:2px">' + esc(f.description) + '</div>' : '') +
+      '</div>' +
+      '<div class="row" style="gap:6px;flex:0 0 auto">' +
+        '<button class="switch' + (f.enabled !== false ? ' on' : '') + '" data-act="pack-toggle" data-id="' + esc(f.id || f.file) + '" aria-label="启用/停用"></button>' +
+        '<button class="btn btn-sm" data-act="pack-export" data-id="' + esc(f.id || f.file) + '">导出</button>' +
+        '<button class="btn btn-sm btn-danger" data-act="pack-del" data-id="' + esc(f.id || f.file) + '" data-name="' + esc(f.name || f.file) + '">删除</button>' +
+      '</div></div>';
+  }
+
+  function legacyRow(f) {
+    return '<div class="list-row">' +
+      '<div class="grow"><div class="t mono">' + esc(f.file) + '</div>' +
+      '<div class="m">' + f.count + ' 题 · ' + (f.subjects || []).join('、') + ' · ' + U.dateTime(f.mtime) + '</div></div>' +
+      '<button class="btn btn-sm btn-danger" data-act="del-bank" data-file="' + esc(f.file) + '">删除</button>' +
+      '</div>';
+  }
+
+  function wizardHtml() {
+    const w = app.packWizard || { step: 0 };
+    if (w.step === 1 && w.preview) return wizardPreview(w);
+    if (w.step === 2) return wizardDone(w);
+    return wizardPick();
+  }
+
+  function wizardPick() {
+    return '<div class="card mt16"><div class="card-head">' +
+      '<div><div class="card-title">导入题库包</div>' +
+      '<div class="card-desc mb0">选一份文件，或选一个题库包文件夹。导入前先预览校验，确认后才写进题库。</div></div>' +
+      '<div class="right"><button class="btn btn-sm" data-act="pack-open-dir">打开题库包目录</button></div></div>' +
+      '<div class="wizard-steps"><span class="step on">1 选择来源</span><span class="step">2 预览校验</span><span class="step">3 完成</span></div>' +
+      '<div class="row mt12">' +
+        '<button class="btn btn-primary" data-act="pack-pick-file">选择题库文件…</button>' +
+        '<button class="btn" data-act="pack-pick-dir">选择题库包文件夹…</button>' +
+      '</div>' +
+      '<div class="hint mt12">支持：题库包 JSON（manifest + items + groups）、旧的 JSON 题目数组、CSV 表格、Markdown 手写题库。</div></div>';
+  }
+
+  function wizardPreview(w) {
+    const p = w.preview;
+    const src = w.source || {};
+    const subs = Object.keys(p.stats.subjects || {}).map(k => k + ' ' + p.stats.subjects[k] + ' 题').join('　');
+    const types = Object.keys(p.stats.types || {}).map(k => (C.TYPE_LABELS[k] || k) + ' ' + p.stats.types[k]).join('　');
+    const sample = (p.sample || []).map((s, i) =>
+      '<div class="sample-item"><div class="t">' + (i + 1) + '. ' + esc(s.stem) + (s.stem.length >= 80 ? '…' : '') + '</div>' +
+      '<div class="m">' + esc(s.subject) + ' · ' + esc(s.chapter) + ' · ' + esc(C.TYPE_LABELS[s.type] || s.type) +
+      ' · ' + s.options + ' 个选项 · 答案 ' + esc(s.answer || '—') + '</div></div>').join('');
+    const errs = (p.errors || []).length
+      ? '<div class="explain bad mt8"><div class="head">' + p.errors.length + ' 条未通过校验（这些题会被跳过）</div>' +
+        p.errors.slice(0, 8).map(e => '<div class="small">· ' + esc(e) + '</div>').join('') + '</div>'
+      : '<div class="verdict good mt8">校验通过，没有发现问题</div>';
+    const same = packList().find(f => f.id === (p.manifest && p.manifest.id));
+    const conflict = same
+      ? '<div class="conflict mt12"><div class="head">已经有同名题库包「' + esc(same.name) + '」' +
+        (same.version ? '（v' + esc(same.version) + '）' : '') + '，这次要怎么办？</div>' +
+        '<label class="radio-row"><input type="radio" name="packMode" value="overwrite"' + (w.mode !== 'copy' ? ' checked' : '') + ' />' +
+          '<span><b>覆盖更新</b>：用新内容替换旧包，题目 ID 不变，历史作答记录继续有效</span></label>' +
+        '<label class="radio-row"><input type="radio" name="packMode" value="copy"' + (w.mode === 'copy' ? ' checked' : '') + ' />' +
+          '<span><b>作为新包导入</b>：另存一份副本，两份同时存在</span></label></div>'
+      : '';
+
+    return '<div class="card mt16"><div class="card-head">' +
+      '<div><div class="card-title">预览：' + esc((p.manifest && p.manifest.name) || src.name || '题库包') + '</div>' +
+      '<div class="card-desc mb0">来源 ' + esc(src.name || '') + ' · 识别为 ' + esc(p.kind === 'pack' ? '题库包' : p.kind === 'markdown' ? 'Markdown' : p.kind === 'csv' ? 'CSV' : '题目数组') +
+      (p.manifest && p.manifest.version ? ' · v' + esc(p.manifest.version) : '') + '</div></div>' +
+      '<div class="right"><span class="big-num">' + p.count + '</span><span class="muted">题</span></div></div>' +
+      '<div class="wizard-steps"><span class="step done">1 选择来源</span><span class="step on">2 预览校验</span><span class="step">3 完成</span></div>' +
+      '<div class="small" style="line-height:1.9"><b>科目</b>：' + esc(subs || '未分类') + '<br><b>题型</b>：' + esc(types) + '</div>' +
+      errs + conflict +
+      (sample ? '<div class="card-title mt16">前几道题长这样</div><div class="samples">' + sample + '</div>' : '') +
+      '<div class="row mt12">' +
+        '<button class="btn" data-act="pack-back">上一步</button>' +
+        '<button class="btn btn-primary" data-act="pack-confirm">确认导入 ' + p.count + ' 题</button>' +
+      '</div></div>';
+  }
+
+  function wizardDone(w) {
+    const r = w.result || {};
+    return '<div class="card mt16"><div class="card-title">导入完成</div>' +
+      '<div class="wizard-steps"><span class="step done">1 选择来源</span><span class="step done">2 预览校验</span><span class="step on">3 完成</span></div>' +
+      '<div class="verdict good">已导入「' + esc(r.name || '题库包') + '」共 ' + (r.added || 0) + ' 题</div>' +
+      ((r.errors || []).length ? '<div class="small muted mt8">另有 ' + r.errors.length + ' 条未通过校验，已跳过</div>' : '') +
+      '<div class="row mt12"><button class="btn btn-primary" data-act="pack-again">再导入一个</button>' +
+      '<button class="btn" data-act="pack-goto-list">看看题库列表</button></div></div>';
+  }
+
+  function subjectShort(name) {
+    const map = { '数据结构': '数结', '计算机组成原理': '计组', '操作系统': 'OS', '计算机网络': '计网' };
+    return map[name] || String(name || '').slice(0, 4);
+  }
+
   function viewBank() {
-    const files = app.bank.files || [];
+    const packs = packList();
+    const legacy = legacyFiles();
+    const disabled = packs.filter(f => f.enabled === false).length;
     const bySub = {};
     app.bank.questions.forEach(q => { bySub[q.subject] = (bySub[q.subject] || 0) + 1; });
 
-    const fileRows = files.length ? files.map(f =>
-      '<div class="list-row">' +
-        '<div class="grow"><div class="t mono">' + esc(f.file) + '</div>' +
-        '<div class="m">' + f.count + ' 题 · ' + (f.subjects || []).join('、') + ' · ' + U.dateTime(f.mtime) + '</div></div>' +
-        '<button class="btn btn-sm btn-danger" data-act="del-bank" data-file="' + esc(f.file) + '">删除</button>' +
-      '</div>').join('') : '<div class="empty">还没有题库文件</div>';
-
     return '<div class="grid grid-4">' +
-        statCard('题目总数', app.bank.questions.length, '题', files.length + ' 个题库文件') +
-        C.SUBJECTS.slice(0, 3).map(s => statCard(s.name, bySub[s.name] || 0, '题', '真题占 ' + s.score + ' 分')).join('') +
+        statCard('题目总数', app.bank.questions.length, '题', packs.length + ' 个包 + ' + legacy.length + ' 份旧文件') +
+        statCard('题库包', packs.length, '个', disabled ? disabled + ' 个已停用' : '全部启用') +
+        statCard('科目', Object.keys(bySub).length, '科', Object.keys(bySub).slice(0, 4).map(subjectShort).join(' / ')) +
+        statCard('题库目录', Math.round(((app.bank.files || []).reduce((n, f) => n + (f.size || 0), 0)) / 1024 / 1024 * 10) / 10, 'MB', '含题图') +
       '</div>' +
+
+      wizardHtml() +
 
       '<div class="card mt16"><div class="card-head">' +
-        '<div><div class="card-title">导入题目</div>' +
-        '<div class="card-desc mb0">支持 JSON 或 CSV（Excel 里整理好，另存为 CSV 再导入）。导入后自动按科目归类、去重。</div></div>' +
-        '<div class="right">' +
-          '<button class="btn btn-sm" data-act="open-bank-dir">打开题库文件夹</button>' +
-          '<button class="btn btn-sm" data-act="save-template" data-value="csv">下载 CSV 模板</button>' +
-          '<button class="btn btn-sm" data-act="save-template" data-value="json">下载 JSON 模板</button>' +
-        '</div></div>' +
-        '<textarea class="textarea" id="bankText" placeholder="把 JSON 或 CSV 内容粘贴到这里，然后点「导入」">' + esc(app.bankText || '') + '</textarea>' +
-        '<div class="row mt12">' +
-          '<button class="btn btn-primary" data-act="import-text">导入粘贴的内容</button>' +
-          '<button class="btn" data-act="import-file">从文件导入…</button>' +
-          '<span class="hint">单个文件建议不超过 5000 题，导入后可在下方列表删除整份题库。</span>' +
-        '</div>' +
-        (app.importResult ? importResultHtml() : '') +
+        '<div><div class="card-title">我的题库</div>' +
+        '<div class="card-desc mb0">停用只是不参与出题，题目和作答记录都还在；删除会连文件一起删掉。</div></div>' +
+      '</div>' +
+        '<div class="list">' + (packs.length ? packs.map(packRow).join('') : '<div class="empty">还没有题库包，先导入一个吧</div>') + '</div>' +
+        (legacy.length ? '<details class="legacy-box"><summary>旧格式文件 ' + legacy.length + ' 份（单个 JSON，可继续用，也可以导成题库包）</summary>' +
+          '<div class="list">' + legacy.map(legacyRow).join('') + '</div></details>' : '') +
+        '<div class="hint mt12">题库包位置：<span class="mono small">' + esc(app.bank.packsDir || app.bank.bankDir || '') + '</span></div>' +
       '</div>' +
 
-      '<div class="card mt16"><div class="card-title">题库文件</div>' +
-        '<div class="card-desc">题库存放位置：<span class="mono small">' + esc(app.bank.bankDir || '') + '</span></div>' +
-        '<div class="list">' + fileRows + '</div></div>' +
+      '<div class="card mt16"><div class="card-title">题库包长什么样</div>' +
+        '<pre class="code-block">题库包/                      ← 一个文件夹就是一个包\n' +
+        '  manifest.json   { "id": "cs408", "name": "408 真题", "version": "2", "subject": "数据结构" }\n' +
+        '  items.json      [ { "stem": "题干", "options": ["A","B"], "answer": "A", "chapter": "树" } ]\n' +
+        '  groups.json     [ { "id": "g1", "material": "共用材料，会拼到题干前面" } ]\n' +
+        '  assets/         题干里写 assets/1.png，导入后自动指向包内图片</pre>' +
+        '<div class="small" style="line-height:1.9;margin-top:8px">' +
+        '· <b>Markdown 也行</b>：<span class="mono">## 1. 【单选】题干</span> 换行写 <span class="mono">A. 选项</span>，再来 <span class="mono">答案：B</span>、<span class="mono">解析：…</span>；' +
+        '多选把答案写成 <span class="mono">AB</span>，章节用 <span class="mono">@章节：树</span> 标。<br>' +
+        '· <b>CSV</b> 表头：<span class="mono">科目,章节,题型,题干,选项A,选项B,选项C,选项D,答案,解析,难度,分值,标签</span>，可用下面的模板。<br>' +
+        '· 题目 ID 由「科目+章节+题干」生成，同一道题重复导入不会重复计数，历史作答也不丢。</div>' +
+        '<div class="row mt12">' +
+          '<button class="btn btn-sm" data-act="save-template" data-value="csv">下载 CSV 模板</button>' +
+          '<button class="btn btn-sm" data-act="save-template" data-value="json">下载 JSON 模板</button>' +
+          '<button class="btn btn-sm" data-act="save-template" data-value="pack">下载题库包模板</button>' +
+          '<button class="btn btn-sm" data-act="save-template" data-value="markdown">下载 Markdown 模板</button>' +
+        '</div></div>' +
 
-      '<div class="card mt16"><div class="card-title">题库格式说明</div>' +
-        '<div class="small" style="line-height:2">' +
-        '<b>CSV 表头</b>（顺序随意，缺列不影响）：<span class="mono">科目,章节,题型,题干,选项A,选项B,选项C,选项D,答案,解析,难度,分值,标签</span><br>' +
-        '· <b>题型</b>：<span class="mono">单选</span> / <span class="mono">多选</span> / <span class="mono">主观</span>（综合应用题）。不填默认单选。<br>' +
-        '· <b>答案</b>：选择题填选项字母，如 <span class="mono">A</span> 或 <span class="mono">ABD</span>；主观题填参考答案全文。<br>' +
-        '· <b>科目</b>：必须写全称 <span class="mono">数据结构 / 计算机组成原理 / 操作系统 / 计算机网络</span>，否则归入“未分类”。<br>' +
-        '· <b>难度</b>：1~3；<b>分值</b>：不填时选择题按设置分值、主观题按 10 分。<br>' +
-        '· <b>题干里含逗号、换行</b>时用英文双引号包住整个单元格（Excel 导出会自动处理）。<br>' +
-        '· 题目 ID 由「科目+章节+题干」自动生成，重复导入同一道题不会产生重复记录，历史作答也不会丢。' +
-        '</div></div>';
+      '<div class="card mt16"><div class="card-title">旧格式：直接粘贴</div>' +
+        '<div class="card-desc">临时贴一小段 JSON / CSV 用，会存成一个单独的文件，不进题库包。</div>' +
+        '<textarea class="textarea" id="bankText" placeholder="把 JSON 或 CSV 内容粘贴到这里，然后点「导入」">' + esc(app.bankText || '') + '</textarea>' +
+        '<div class="row mt12">' +
+          '<button class="btn" data-act="import-text">导入粘贴的内容</button>' +
+          '<button class="btn" data-act="import-file">从文件导入…</button>' +
+        '</div>' +
+        (app.importResult ? importResultHtml() : '') +
+      '</div>';
   }
 
   function importResultHtml() {
@@ -2065,6 +2187,81 @@
           break;
         }
         case 'open-bank-dir': await Store.openDir(); break;
+        case 'pack-open-dir': await Store.packOpenDir(); break;
+        case 'pack-pick-file': {
+          const r = await Store.packPickFile();
+          if (!r || !r.ok) return;
+          const pv = await Store.packPreview({ text: r.text, name: r.name });
+          if (!pv || !pv.count) { U.toast('没解析出题目：' + ((pv && pv.errors && pv.errors[0]) || '检查文件格式')); return; }
+          app.packWizard = { step: 1, source: { kind: 'file', name: r.name, path: r.path, text: r.text }, preview: pv, mode: 'overwrite' };
+          render();
+          break;
+        }
+        case 'pack-pick-dir': {
+          const r = await Store.packPickDir();
+          if (!r || !r.ok) return;
+          const pv = await Store.packPreviewDir(r.path);
+          if (!pv || !pv.count) { U.toast('这个文件夹里没读到题目：' + ((pv && (pv.error || (pv.errors || [])[0])) || '需要 manifest.json + items.json')); return; }
+          app.packWizard = { step: 1, source: { kind: 'dir', name: r.name, path: r.path }, preview: pv, mode: 'overwrite' };
+          render();
+          break;
+        }
+        case 'pack-back': {
+          app.packWizard = { step: 0 };
+          render();
+          break;
+        }
+        case 'pack-confirm': {
+          const w = app.packWizard || {};
+          if (!w.preview) return;
+          const picked = document.querySelector('input[name="packMode"]:checked');
+          const mode = picked ? picked.value : 'overwrite';
+          const src = w.source || {};
+          const payload = { mode: mode, name: src.name, source: src.kind === 'dir' ? '导入（文件夹）' : '导入' };
+          if (src.kind === 'dir') payload.dir = src.path; else payload.text = src.text;
+          const r = await Store.packCommit(payload);
+          if (!r || !r.ok) {
+            U.toast('导入失败：' + ((r && (r.message || (r.errors || [])[0])) || '未知错误'));
+            return;
+          }
+          await reloadBank();
+          app.packWizard = { step: 2, result: r };
+          render();
+          U.toast('已导入 ' + r.added + ' 题');
+          break;
+        }
+        case 'pack-again': app.packWizard = { step: 0 }; render(); break;
+        case 'pack-goto-list': {
+          const el2 = document.querySelector('.pack-row');
+          if (el2) el2.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          break;
+        }
+        case 'pack-toggle': {
+          const id = el.dataset.id;
+          const cur = packList().find(f => (f.id || f.file) === id);
+          const next = !(cur && cur.enabled !== false);
+          await Store.packSetEnabled({ id: id, enabled: next });
+          await reloadBank();
+          render();
+          U.toast(next ? '已启用「' + ((cur && cur.name) || id) + '」' : '已停用「' + ((cur && cur.name) || id) + '」，题目不会再抽到');
+          break;
+        }
+        case 'pack-export': {
+          const r = await Store.packExport(el.dataset.id);
+          if (r && r.ok) U.toast('已导出到 ' + r.path);
+          break;
+        }
+        case 'pack-del': {
+          const id = el.dataset.id, name = el.dataset.name || id;
+          const ok = await U.confirmBox('删除题库包？', '「' + name + '」会连文件一起删除，里面的题目从题库中消失（已产生的作答记录保留）。', '删除');
+          if (!ok) return;
+          const r = await Store.packDelete(id);
+          if (!r || !r.ok) { U.toast((r && r.error) || '删除失败'); return; }
+          await reloadBank();
+          render();
+          U.toast('已删除');
+          break;
+        }
         case 'del-bank': {
           const f = el.dataset.file;
           const ok = await U.confirmBox('删除题库文件？', '「' + f + '」将被删除，其中的题目会从题库中移除（已产生的作答记录保留）。', '删除');

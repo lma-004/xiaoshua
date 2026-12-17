@@ -145,9 +145,14 @@ t('按 408 配比组卷 40 题客观 + 7 题主观', () => {
   assert.deepStrictEqual(cnt, { '数据结构': 11, '计算机组成原理': 11, '操作系统': 10, '计算机网络': 8 });
 });
 t('题库不足时给出警告并回填', () => {
-  const paper = C.buildPaper(all, { includeEssay: false, seed: 7 });
+  // 用一份固定的小题库，别依赖仓库里的题库规模（题库会更新）
+  const small = [
+    { id: 's1', subject: '数据结构', chapter: 'c', type: 'single', stem: 'q1', options: [{ key: 'A', text: 'a' }, { key: 'B', text: 'b' }], answer: ['A'], score: 2 },
+    { id: 's2', subject: '操作系统', chapter: 'c', type: 'single', stem: 'q2', options: [{ key: 'A', text: 'a' }, { key: 'B', text: 'b' }], answer: ['B'], score: 2 }
+  ];
+  const paper = C.buildPaper(small, { includeEssay: false, seed: 7 });
   assert.ok(paper.warnings.length > 0);
-  assert.strictEqual(paper.items.length, all.filter(q => q.type !== 'essay').length);
+  assert.strictEqual(paper.items.length, small.length);
 });
 t('同一 seed 组卷结果可复现', () => {
   const a = C.buildPaper(all, { seed: 99 }).items.map(i => i.qid).join();

@@ -13,7 +13,7 @@
 | 1 | 复习闭环 | 1.5 天 | 已完成 |
 | 2 | AI 小助手 | 1 天 | 已完成 |
 | 3 | 做题体验 | 1.5 天 | 已完成 |
-| 8 | 通用题库（包规范 + 导入向导） | 1 天 | 待开始 |
+| 8 | 通用题库（包规范 + 导入向导） | 1 天 | 已完成 |
 | 9 | 场景模式（scene.json + 引导 + 切换） | 1 天 | 待开始 |
 | 10 | 考公行测最小可用 | 1.5 天 | 待开始 |
 | 6 | 打包分发（便携版） | 0.5 天 | 待开始 |
@@ -141,11 +141,24 @@
 7. 实现文件：`src/js/core.js`（`isAmbiguous` / `shuffleOptions` / `examAnalysis` / 常量）、`src/js/app.js`（练习计时、洗牌、模考、`viewExamReport`、`viewSearch`、设置页目标分）
 8. 核验：`tests/exam.test.js`（29 项）+ `tools/exam-check.js` 驱动真实窗口跑通搜索（6 条命中 / 空态提示 / 点开详情）、目标分保存 130、洗牌开关与 12/12 次答案重映射、模考交卷 → 自评 → 成绩单（目标分卡 / 章节 8 行 / 超时题 1 条 / 未答 39 条），控制台 0 错误
 
-## 批次 8 · 通用题库
+## 批次 8 · 通用题库 ✅ 已完成
 
 题库包规范 `manifest.json + items.json + groups.json + assets/`；
 导入向导（选文件 → 字段映射 → 预览校验 → 冲突处理）；题库管理页（启用 / 更新 / 删除 / 导出）；
 支持 `.json` / `.md` / `.csv`。
+
+落地清单：
+
+1. 存储：`%APPDATA%/408-Quiz/bank/packs/<id>/`（manifest / items / groups / assets），与旧扁平 `bank/*.json` 并存
+2. 解析（`src/js/core.js` 纯函数）：`detectFormat` / `parsePack` 统一入口，返回 `{kind, manifest, groups, questions, errors, warnings}`；
+   Markdown 支持 `@科目/@章节/@题型/@难度/@分值/@标签` 头 + `A. 选项` + `答案：/参考答案：` + `解析：`；材料题按 `groupId` 把 `【材料】` 拼到题干（只拼一次）
+3. 主进程：`pack:pickFile / pickDir / preview / previewDir / commit / setEnabled / delete / export / openDir`；
+   `commit` 三种模式 `new / overwrite / copy`（副本自动改 id + 名字加「（副本）」）；目录导入递归复制 `assets/` 并改写成 `quizimg://`
+4. 停用状态单独存 `pack-state.json`（不放 `settings`，避免渲染层整份 state 回写把它冲掉）
+5. 界面：题库页 4 张统计卡 + 三步向导（选文件 → 预览校验 → 完成）+ 「我的题库」列表（版本 / 题数 / 科目 / 体积 / 图数 / 时间 / 描述，右侧启用开关、导出、删除）+ 旧格式文件折叠区 + 格式说明 + 4 个模板（CSV / JSON / 题库包 / Markdown）
+6. 测试：`tests/pack.test.js` 22 项；`tools/pack-check.js`（UI 链路）、`tools/pack-ipc.js`（IPC 链路：预览 → 导入 → 覆盖 → 副本 → 停用 → 启用 → 删除，`allGood: true`）
+
+验收：8 个测试文件 59 / 9 / 19 / 50 / 29 / 45 / 34 / 22 全过；`check.js` 636 题 0 错误；`render_check.js` 608 题问题统计 `{}`。
 
 ## 批次 9 · 场景模式
 
