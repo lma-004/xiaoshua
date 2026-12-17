@@ -1,6 +1,18 @@
+# 依赖与构建产物
 node_modules/
 release/
+release-assets/
+
+# 调试产物
 tools/shots/
-package-lock.json
-.DS_Store
 tools/.gen-xingce-state.json
+tools/gpl-3.0.txt
+.DS_Store
+Thumbs.db
+
+# —— 题库与真题资料不入库（体积 + 版权）——
+# 408 题库的真题解析来自公开资料整理，行测题为 AI 仿真题风格命题，
+# 统一打包成 zip 挂在 Release 里，仅作学习交流，不随源码分发。
+bank/
+真题文档/
+408真题文档2009-2021.zip

@@ -178,6 +178,11 @@ t('manifest 归一化保留 scene', () => {
 console.log('\n[8] 内置行测题库');
 t('行测题库能被完整解析（五大模块、含材料题）', () => {
   const dir = path.join(__dirname, '..', 'bank', 'packs', '行测题库');
+  // 仓库不放题库，没有这个包时跳过（CI 上就是这样）
+  if (!fs.existsSync(path.join(dir, 'items.json'))) {
+    console.log('    （仓库不含题库，跳过；题库请从 Release 附件下载）');
+    return;
+  }
   const man = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
   const items = JSON.parse(fs.readFileSync(path.join(dir, 'items.json'), 'utf8'));
   const groups = JSON.parse(fs.readFileSync(path.join(dir, 'groups.json'), 'utf8'));

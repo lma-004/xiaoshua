@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 跑测试（仓库不含题库，题库相关用例会自动跳过）
+        run: |
+          node tests/core.test.js
+          node tests/migrate.test.js
+          node tests/review.test.js
+          node tests/scene.test.js
+          node tests/pack.test.js
+          node tests/exam.test.js
+          node tests/md.test.js
+          node tests/ai.test.js
+          node tests/price.test.js
+
+      - name: 打包 Windows 绿色版
+        env:
+          ELECTRON_BUILDER_BINARIES_MIRROR: https://registry.npmmirror.com/-/binary/electron-builder-binaries/
+        run: npx electron-builder --win --x64 --publish never
+
+      - name: 上传构建产物（手动跑的也能下载）
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaoshua-win-x64
+          path: release/*.exe
+          if-no-files-found: error
+
+      - name: 发布 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.exe
+          generate_release_notes: true
+          body: |
+            ## 小刷 ${{ github.ref_name }}
+
+            绿色版，下载下面的 exe 双击即用，不用安装。首次启动会解压到临时目录，慢几秒。
+
+            **刷题前请先装题库**：本仓库不含题库（体积和版权原因），请在本页附件或作者提供的网盘下载
+            `小刷题库-*.zip`，解压到 `%APPDATA%\408-Quiz\bank\` 后重启程序即可。
+            也可以在程序里「题库管理 → 选择题库包文件夹」导入。
+
+            题库仅供个人学习交流，请勿商用或二次售卖。
