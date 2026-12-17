@@ -39,6 +39,106 @@
   const DEFAULT_SCENE = 'kaoyan';
   const DEFAULT_BANK = 'default';
 
+  /* ---------------- 批次 9：考试场景 ---------------- */
+
+  /** 内置场景：科目、组卷结构、术语都挂在场景上，界面按当前场景取 */
+  const SCENES = [
+    {
+      id: 'kaoyan',
+      name: '考研 · 408',
+      short: '408',
+      logo: '408',
+      tag: '计算机统考 11408',
+      desc: '数据结构 / 计组 / 操作系统 / 计网，40 单选 + 7 综合，180 分钟',
+      subjects: SUBJECTS.map(s => ({ name: s.name, short: ({ '数据结构': '数结', '计算机组成原理': '计组', '操作系统': 'OS', '计算机网络': '计网' })[s.name] || s.name.slice(0, 2), code: s.code, color: s.color })),
+      exam: {
+        title: '按 408 真题结构组卷',
+        desc: '单项选择题 40 题 × 2 分 = 80 分；综合应用题 7 题 = 70 分；考试时间 180 分钟',
+        minutes: 180, objectiveCount: 40, objectiveScore: 2, includeEssay: true, scoreLine: 150,
+        ratio: { '数据结构': 11, '计算机组成原理': 11, '操作系统': 10, '计算机网络': 8 },
+        essayRatio: { '数据结构': 2, '计算机组成原理': 2, '操作系统': 2, '计算机网络': 1 }
+      }
+    },
+    {
+      id: 'gongkao',
+      name: '考公 · 行测',
+      short: '行测',
+      logo: '公',
+      tag: '公务员 · 行政职业能力测验',
+      desc: '常识 / 言语 / 数量 / 判断 / 资料，130 题，120 分钟',
+      subjects: [
+        { name: '常识判断', short: '常识', code: 'CS', color: '#2f6fed' },
+        { name: '言语理解与表达', short: '言语', code: 'YY', color: '#8b5cf6' },
+        { name: '数量关系', short: '数量', code: 'SL', color: '#0ea5a5' },
+        { name: '判断推理', short: '判断', code: 'PD', color: '#f59e0b' },
+        { name: '资料分析', short: '资料', code: 'ZL', color: '#ef4444' }
+      ],
+      exam: {
+        title: '按行测结构组卷',
+        desc: '常识 20 · 言语 40 · 数量 15 · 判断 35 · 资料 20，共 130 题，120 分钟；每题按 1 分计',
+        minutes: 120, objectiveCount: 130, objectiveScore: 1, includeEssay: false, scoreLine: 130,
+        ratio: { '常识判断': 20, '言语理解与表达': 40, '数量关系': 15, '判断推理': 35, '资料分析': 20 },
+        essayRatio: {}
+      }
+    },
+    {
+      id: 'custom',
+      name: '自定义 · 其他考试',
+      short: '其他',
+      logo: '自',
+      tag: '法考 / 教资 / 期末 / 自建题库',
+      desc: '不限定科目，按你导入的题库自动列科目，组卷按现有科目平均抽题',
+      subjects: [],           // 空 = 用题库里的实际科目
+      exam: {
+        title: '按题库现有科目组卷',
+        desc: '从每个科目平均抽 10 题（不超过题量），120 分钟；每题按 2 分计',
+        minutes: 120, objectiveCount: 50, objectiveScore: 2, includeEssay: false, scoreLine: 100,
+        ratio: {}, essayRatio: {}
+      }
+    }
+  ];
+  const SCENE_MAP = SCENES.reduce((o, s) => (o[s.id] = s, o), {});
+
+  function sceneById(id) { return SCENE_MAP[id] || SCENE_MAP[DEFAULT_SCENE]; }
+
+  /** 科目属于哪个场景；不认识的科目算「通用」，在哪个场景都可见 */
+  function sceneOfSubject(subject) {
+    const name = String(subject || '');
+    if (!name) return 'custom';
+    if (SCENE_MAP.kaoyan.subjects.some(s => s.name === name)) return 'kaoyan';
+    if (SCENE_MAP.gongkao.subjects.some(s => s.name === name)) return 'gongkao';
+    return 'custom';
+  }
+
+  /** 题目的场景：优先用题库包声明的，其次按科目推断 */
+  function questionScene(q) {
+    if (!q) return 'custom';
+    return q.scene || sceneOfSubject(q.subject);
+  }
+
+  /**
+   * 按场景筛题。
+   * @param {Array} questions 全部题目
+   * @param {string} sceneId 当前场景；'all' 表示全部
+   */
+  function filterByScene(questions, sceneId) {
+    const list = Array.isArray(questions) ? questions : [];
+    if (!sceneId || sceneId === 'all') return list.slice();
+    return list.filter(q => {
+      const s = questionScene(q);
+      return s === sceneId || s === 'custom';
+    });
+  }
+
+  /** 场景里的科目：内置场景给固定顺序，自定义场景按题库实际科目 */
+  function sceneSubjects(sceneId, questions) {
+    const sc = sceneById(sceneId);
+    if (sc.subjects.length) return sc.subjects.slice();
+    const seen = [];
+    (questions || []).forEach(q => { if (q.subject && !seen.includes(q.subject)) seen.push(q.subject); });
+    return seen.sort().map((name, i) => ({ name: name, code: 'S' + (i + 1), color: '#64748b' }));
+  }
+
   /* ---------------- 通用工具 ---------------- */
 
   function pad(n) { return n < 10 ? '0' + n : '' + n; }
@@ -71,7 +171,13 @@
   }
 
   function subjectMeta(name) {
-    return SUBJECTS.find(s => s.name === name) || { name: name || '未分类', code: 'XX', color: '#94a3b8', score: 0, objective: 0 };
+    const hit = SUBJECTS.find(s => s.name === name);
+    if (hit) return hit;
+    // 其他场景的科目也认，别都变成灰色 XX
+    let extra = null;
+    SCENES.forEach(sc => { (sc.subjects || []).forEach(s => { if (s.name === name) extra = extra || s; }); });
+    if (extra) return { name: extra.name, code: extra.code, color: extra.color, score: 0, objective: 0 };
+    return { name: name || '未分类', code: 'XX', color: '#94a3b8', score: 0, objective: 0 };
   }
 
   /** 题型归一化：兼容中文与英文写法；未知题型回落为单选 */
@@ -351,6 +457,17 @@
     const used = new Set();
     const items = [];
 
+    // 场景可以把科目顺序和配比整体换掉（考公行测就是另一套科目）
+    const subjects = (Array.isArray(c.subjects) && c.subjects.length) ? c.subjects : SUBJECT_NAMES;
+    // 没给配比时按科目平均分题量（自定义/其他考试的兜底）
+    let ratio = c.ratio;
+    const ratioEmpty = !ratio || !Object.keys(ratio).length;
+    if (ratioEmpty && subjects.length) {
+      const per = Math.max(1, Math.floor(c.objectiveCount / subjects.length));
+      ratio = {};
+      subjects.forEach(n => { ratio[n] = per; });
+    }
+
     const take = (pool, subject, n, type) => {
       const cand = shuffle(pool.filter(q => q.subject === subject && !used.has(q.id)), rnd).slice(0, n);
       cand.forEach(q => { used.add(q.id); items.push({ qid: q.id, score: type === 'essay' ? q.score : c.objectiveScore, type: q.type }); });
@@ -358,8 +475,8 @@
     };
 
     let objectiveTotal = 0;
-    SUBJECT_NAMES.forEach(name => {
-      const want = c.ratio && c.ratio[name] != null ? Number(c.ratio[name]) : 0;
+    subjects.forEach(name => {
+      const want = ratio && ratio[name] != null ? Number(ratio[name]) : 0;
       if (!want) return;
       const got = take(objectivePool, name, want, 'single');
       objectiveTotal += got;
@@ -379,7 +496,7 @@
     }
 
     if (c.includeEssay) {
-      SUBJECT_NAMES.forEach(name => {
+      subjects.forEach(name => {
         const want = c.essayRatio && c.essayRatio[name] != null ? Number(c.essayRatio[name]) : 0;
         if (!want) return;
         const got = take(essayPool, name, want, 'essay');
@@ -388,7 +505,7 @@
     }
 
     // 排序：客观题在前（按科目顺序），主观题在后
-    const order = new Map(SUBJECT_NAMES.map((n, i) => [n, i]));
+    const order = new Map(subjects.map((n, i) => [n, i]));
     const qmap = new Map(all.map(q => [q.id, q]));
     items.sort((x, y) => {
       const a = qmap.get(x.qid), b = qmap.get(y.qid);
@@ -462,9 +579,15 @@
       reviewCheck: true,
       targetScore: TARGET_SCORE_DEFAULT,
       shuffleOptions: false,
-      bankDisabled: []
+      bankDisabled: [],
+      scenes: [DEFAULT_SCENE],     // 已启用的场景（可多选）
+      sceneOnboarded: false        // 是否已做过「选择你的考试」引导
     }, s.settings || {});
     if (!Array.isArray(s.settings.bankDisabled)) s.settings.bankDisabled = [];
+    if (!Array.isArray(s.settings.scenes) || !s.settings.scenes.length) s.settings.scenes = [s.scene || DEFAULT_SCENE];
+    s.settings.scenes = s.settings.scenes.filter(id => !!SCENE_MAP[id]);
+    if (!s.settings.scenes.length) s.settings.scenes = [DEFAULT_SCENE];
+    if (s.settings.scenes.indexOf(s.scene) < 0) s.scene = s.settings.scenes[0];
     s.progress = s.progress || {};
     s.wrong = s.wrong || {};
     s.fav = s.fav || {};
@@ -825,15 +948,19 @@
   function computeStats(state, questions) {
     const s = ensureState(state);
     const qmap = new Map((questions || []).map(q => [q.id, q]));
-    const answered = Object.keys(s.progress);
+    const pool = (questions || []);
+    // 多场景下只统计当前场景池里的题（池为空时退化成全量统计）
+    const inPool = (id) => !pool.length || qmap.has(id);
+    const answered = Object.keys(s.progress).filter(inPool);
 
     let attempts = 0, correct = 0;
     const bySubject = {};
-    SUBJECT_NAMES.forEach(n => { bySubject[n] = { name: n, answered: 0, attempts: 0, correct: 0, total: 0 }; });
-    (questions || []).forEach(q => {
+    // 科目先按题库实际出现的顺序建，避免考公场景里冒出 408 的四科
+    pool.forEach(q => {
       if (!bySubject[q.subject]) bySubject[q.subject] = { name: q.subject, answered: 0, attempts: 0, correct: 0, total: 0 };
       bySubject[q.subject].total += 1;
     });
+    if (!pool.length) SUBJECT_NAMES.forEach(n => { bySubject[n] = { name: n, answered: 0, attempts: 0, correct: 0, total: 0 }; });
     answered.forEach(id => {
       const p = s.progress[id];
       const q = qmap.get(id);
@@ -846,7 +973,7 @@
       correct += p.correct;
     });
 
-    const wrongIds = Object.keys(s.wrong);
+    const wrongIds = Object.keys(s.wrong).filter(inPool);
     const mastered = { 0: 0, 1: 0, 2: 0 };
     wrongIds.forEach(id => {
       const m = s.wrong[id].mastered || 0;
@@ -884,7 +1011,7 @@
     // 今天到期/逾期的复习量（批次 1：按盒子模型对所有做过的题排程，不只错题）
     const todayStr = dateStr();
     let dueToday = 0, overdue = 0, checkDue = 0;
-    Object.keys(s.progress).forEach(id => {
+    Object.keys(s.progress).filter(inPool).forEach(id => {
       const p = s.progress[id];
       if (!p || !p.due) return;
       if (p.due > todayStr) return;
@@ -1364,6 +1491,7 @@
       name: name,
       version: version,
       subject: String(m.subject || c.subject || '').trim(),
+      scene: String(m.scene || c.scene || '').trim(),   // 题库包可声明属于哪个场景
       author: String(m.author || '').trim(),
       description: String(m.description || m.desc || c.description || '').trim(),
       tags: Array.isArray(m.tags) ? m.tags.map(String) : String(m.tags || '').split(/[,，\s]+/).filter(Boolean),
@@ -1399,6 +1527,7 @@
       if (!res.question) { errors.push('第 ' + (i + 1) + ' 题：' + res.errors.join('；')); return; }
       res.question.packId = man.id;
       res.question.groupId = gid || res.question.groupId || '';
+      res.question.scene = man.scene || sceneOfSubject(res.question.subject);
       questions.push(res.question);
     });
     return { questions: questions, errors: errors };
@@ -1570,6 +1699,7 @@
   return {
     SUBJECTS, SUBJECT_NAMES, TYPE_LABELS, BOX_INTERVALS, CHECK_INTERVAL, REASONS, REASON_LABEL,
     SCHEMA_VERSION, DEFAULT_SCENE, DEFAULT_BANK, PACK_SCHEMA,
+    SCENES, SCENE_MAP, sceneById, sceneOfSubject, questionScene, filterByScene, sceneSubjects,
     dateStr, nowISO, hash, shuffle, subjectMeta, normalizeType,
     normalizeOptions, normalizeAnswer, normalizeQuestion,
     parseCSV, csvToQuestions, parseBankText,
@@ -1584,3 +1714,4 @@
     TARGET_SCORE_DEFAULT, SLOW_FACTOR, SLOW_MIN_SEC, SLOW_MAX_SEC, isAmbiguous, shuffleOptions, examAnalysis
   };
 });
+

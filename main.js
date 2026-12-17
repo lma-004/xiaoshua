@@ -37,18 +37,23 @@ function copyDefaults() {
     if (!fs.existsSync(dst)) fs.copyFileSync(path.join(def, f), dst);
   });
   // 题图（真卷的图片）也要一起铺过去，否则第一次装完题干图片全裂
+  const copyDir = (from, to) => {
+    fs.mkdirSync(to, { recursive: true });
+    fs.readdirSync(from, { withFileTypes: true }).forEach((e) => {
+      const a = path.join(from, e.name);
+      const b = path.join(to, e.name);
+      if (e.isDirectory()) copyDir(a, b);
+      else if (!fs.existsSync(b)) fs.copyFileSync(a, b);
+    });
+  };
   const srcImg = path.join(def, 'images');
   if (fs.existsSync(srcImg)) {
-    const copyDir = (from, to) => {
-      fs.mkdirSync(to, { recursive: true });
-      fs.readdirSync(from, { withFileTypes: true }).forEach((e) => {
-        const a = path.join(from, e.name);
-        const b = path.join(to, e.name);
-        if (e.isDirectory()) copyDir(a, b);
-        else if (!fs.existsSync(b)) fs.copyFileSync(a, b);
-      });
-    };
     try { copyDir(srcImg, path.join(BANK_DIR, 'images')); } catch (e) { }
+  }
+  // 随包附带的题库包（例如行测示例），只补不覆盖用户自己导入的
+  const srcPacks = path.join(def, 'packs');
+  if (fs.existsSync(srcPacks)) {
+    try { copyDir(srcPacks, path.join(BANK_DIR, 'packs')); } catch (e) { }
   }
 }
 
@@ -67,6 +72,9 @@ function initDirs() {
   if (!fs.existsSync(MARKER)) {
     copyDefaults();
     fs.writeFileSync(MARKER, new Date().toISOString(), 'utf8');
+  } else {
+    // 老用户升级：把新版本随包带的默认题库包补进去（只补缺的，不动用户自己的）
+    try { copyDefaults(); } catch (e) { }
   }
 }
 
@@ -339,6 +347,7 @@ function loadBank() {
         assets: countAssets(dir),
         mtime: packMtime(dir),
         subjects: Array.from(new Set(qs.map(q => q.subject))),
+        scene: man.scene || (qs.length ? Core.sceneOfSubject(qs[0].subject) : ''),
         enabled: enabled
       });
       if (enabled) qs.forEach(q => { if (!questions.find(x => x.id === q.id)) questions.push(q); });
@@ -346,6 +355,10 @@ function loadBank() {
     } catch (e) {
       errors.push(name + ' 题库包读取失败：' + e.message);
     }
+  });
+  // 场景归类：题库包声明的优先，否则按科目推断（便于按考试切换题库）
+  questions.forEach(q => {
+    q.scene = q.scene || Core.sceneOfSubject(q.subject);
   });
   return { questions, files, errors, bankDir: BANK_DIR, packsDir: packsDir() };
 }

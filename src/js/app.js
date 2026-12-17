@@ -9,6 +9,8 @@
   const app = {
     info: null,
     bank: { questions: [], files: [], errors: [], bankDir: '' },
+    questions: [],          // 当前场景的题目池（界面各处只用这个）
+    scene: 'kaoyan',        // 当前场景 id
     qmap: new Map(),
     state: null,
     route: 'home',
@@ -26,7 +28,7 @@
   const NAV = [
     { group: '学习' },
     { key: 'home', label: '首页', ico: '⌂' },
-    { key: 'review', label: '今日复习', ico: '↻', badge: () => C.computeStats(app.state, app.bank.questions).reviewTotal },
+    { key: 'review', label: '今日复习', ico: '↻', badge: () => C.computeStats(app.state, app.questions).reviewTotal },
     { key: 'practice', label: '章节练习', ico: '✎' },
     { key: 'exam', label: '模拟考试', ico: '⏱' },
     { key: 'wrong', label: '错题本', ico: '✗', badge: () => Object.keys(app.state.wrong || {}).length },
@@ -103,6 +105,52 @@
     const r = await Store.loadBank();
     app.bank = r;
     app.qmap = new Map(r.questions.map(q => [q.id, q]));
+    applyScene();
+  }
+
+  /* ================= 批次 9：考试场景 ================= */
+
+  /** 当前场景定义 */
+  function scene() { return C.sceneById(app.scene); }
+  /** 当前场景的科目（自定义场景取题库实际科目） */
+  function sceneSubjects() { return C.sceneSubjects(app.scene, app.questions); }
+  /** 重新按当前场景筛题 */
+  function applyScene() {
+    app.scene = (app.state && app.state.scene) || 'kaoyan';
+    app.questions = C.filterByScene(app.bank.questions, app.scene);
+  }
+  /** 切换场景：只改 state + 重筛题，不动学习记录 */
+  function setScene(id) {
+    if (!C.SCENE_MAP[id]) return;
+    app.state.scene = id;
+    Store.saveState(app.state);
+    applyScene();
+    app.practice = null;
+    app.exam = null;
+    if (app.route === 'practice' || app.route === 'exam') app.route = 'home';
+    render();
+    U.toast('已切换到「' + C.sceneById(id).name + '」，' + app.questions.length + ' 道题');
+  }
+  function readyScenes() {
+    const list = (app.state && app.state.settings && app.state.settings.scenes) || ['kaoyan'];
+    return list.map(id => C.SCENE_MAP[id]).filter(Boolean);
+  }
+  /** 侧栏顶部的场景切换器（1 个场景时不显示） */
+  function sceneSwitcher() {
+    const list = readyScenes();
+    if (list.length < 2) return '';
+    return '<div class="scene-switch" id="sceneSwitch">' + list.map(s =>
+      '<button class="scene-pill' + (s.id === app.scene ? ' on' : '') + '" data-act="scene-set" data-scene="' + s.id + '" title="' + esc(s.tag) + '">' +
+      esc(s.short) + '</button>').join('') + '</div>';
+  }
+  function sceneBrand() {
+    const s = scene();
+    const names = C.sceneSubjects(app.scene, app.questions).map(x => x.name);
+    let sub;
+    if (!names.length) sub = s.tag;
+    else if (names.length > 3) sub = names.slice(0, 2).join(' · ') + ' 等 ' + names.length + ' 科';
+    else sub = names.join(' · ');
+    return { logo: s.logo || s.short, title: s.name, sub: sub };
   }
 
   function renderNav() {
@@ -118,7 +166,18 @@
         (badge ? '<span class="badge">' + badge + '</span>' : '') + '</button>';
     }).join('');
     const foot = document.getElementById('sidebarFoot');
-    foot.textContent = app.bank.questions.length + ' 道题 · v' + ((app.info && app.info.version) || '1.0.0');
+    foot.textContent = app.questions.length + ' 道题 · v' + ((app.info && app.info.version) || '1.0.0');
+    // 品牌区与场景切换随场景变
+    const b = sceneBrand();
+    const logo = document.getElementById('brandLogo');
+    const title = document.getElementById('brandTitle');
+    const sub = document.getElementById('brandSub');
+    if (logo) logo.textContent = b.logo;
+    if (title) title.textContent = b.title;
+    if (sub) sub.textContent = b.sub;
+    const slot = document.getElementById('sceneSlot');
+    if (slot) slot.innerHTML = sceneSwitcher();
+    document.title = b.title + ' · 刷题';
   }
 
   /* ================= 路由 ================= */
@@ -137,7 +196,10 @@
   }
 
   function render() {
-    const [title, sub] = TITLES[app.route] || ['', ''];
+    const onboard = !app.bootError && !(app.state && app.state.settings && app.state.settings.sceneOnboarded);
+    const [title, sub] = onboard
+      ? ['选择你的考试', '第一次使用：先定场景，题库和组卷结构都跟着场景走']
+      : (TITLES[app.route] || ['', '']);
     document.getElementById('pageTitle').textContent = title;
     document.getElementById('pageSub').textContent = sub;
     const view = document.getElementById('view');
@@ -148,6 +210,12 @@
 
     if (app.bootError) {
       view.innerHTML = '<div class="card"><div class="card-title">启动失败</div><p class="muted">' + esc(app.bootError) + '</p></div>';
+      return;
+    }
+    if (onboard) {
+      view.innerHTML = viewOnboard();
+      topRight.innerHTML = '';
+      renderNav();
       return;
     }
 
@@ -187,7 +255,7 @@
   }
 
   function topRightHtml() {
-    const st = C.computeStats(app.state, app.bank.questions);
+    const st = C.computeStats(app.state, app.questions);
     return '<span class="tag">今日 ' + st.todayCount + '/' + st.goal + '</span>' +
       '<span class="tag tag-amber">连续 ' + st.streak + ' 天</span>';
   }
@@ -195,8 +263,8 @@
   /* ================= 首页 ================= */
 
   function viewHome() {
-    const st = C.computeStats(app.state, app.bank.questions);
-    const empty = app.bank.questions.length === 0;
+    const st = C.computeStats(app.state, app.questions);
+    const empty = app.questions.length === 0;
     const goalPct = Math.min(100, st.goal ? st.todayCount / st.goal * 100 : 0);
 
     const hero =
@@ -226,11 +294,12 @@
           '<div class="card-title">快捷开始</div>' +
           '<div class="card-desc">按科目进入章节练习</div>' +
           '<div class="quick">' +
-            C.SUBJECTS.map(s => {
-              const cnt = app.bank.questions.filter(q => q.subject === s.name).length;
+            sceneSubjects().map(s => {
+              const cnt = app.questions.filter(q => q.subject === s.name).length;
+              const meta = C.subjectMeta(s.name);
               return '<div class="quick-item" data-act="quick-subject" data-subject="' + esc(s.name) + '">' +
                 '<div class="qi-title">' + esc(s.name) + '</div>' +
-                '<div class="qi-desc">' + cnt + ' 题 · 真题 ' + s.score + ' 分</div></div>';
+                '<div class="qi-desc">' + cnt + ' 题' + (meta.score ? ' · 真题 ' + meta.score + ' 分' : '') + '</div></div>';
             }).join('') +
           '</div>' +
         '</div>' +
@@ -270,8 +339,8 @@
 
   /** 首页「今天该复习」通告条 */
   function reviewBanner() {
-    const st = C.computeStats(app.state, app.bank.questions);
-    const q = C.reviewQueue(app.state, app.bank.questions);
+    const st = C.computeStats(app.state, app.questions);
+    const q = C.reviewQueue(app.state, app.questions);
     if (!st.reviewTotal) {
       return '<div class="card mt16" style="padding:12px 18px"><div class="row">' +
         '<span class="muted small">今天没有到期的复习，按自己的节奏继续往下刷。</span>' +
@@ -378,8 +447,8 @@
   }
 
   function viewReview() {
-    const st = C.computeStats(app.state, app.bank.questions);
-    const q = C.reviewQueue(app.state, app.bank.questions);
+    const st = C.computeStats(app.state, app.questions);
+    const q = C.reviewQueue(app.state, app.questions);
     const all = q.items.concat(q.week);
 
     if (!q.total && !q.week.length) {
@@ -436,7 +505,7 @@
 
   function chaptersOf(subjects) {
     const set = new Set();
-    app.bank.questions.forEach(q => {
+    app.questions.forEach(q => {
       if (!subjects.length || subjects.includes(q.subject)) set.add(q.subject + '|' + q.chapter);
     });
     return Array.from(set).sort();
@@ -451,11 +520,11 @@
 
     return '<div class="card">' +
       '<div class="card-title">选择题库范围</div>' +
-      '<div class="card-desc">408 四科：数据结构 45 分、计算机组成原理 45 分、操作系统 35 分、计算机网络 25 分</div>' +
+      '<div class="card-desc">' + esc(scene().name) + '：' + esc(scene().subjects.map(x => x.name).join('、') || '按题库实际科目') + '</div>' +
 
       '<div class="field"><label>科目（不选＝全部）</label><div class="chips">' +
-        C.SUBJECTS.map(sub => {
-          const cnt = app.bank.questions.filter(q => q.subject === sub.name).length;
+        sceneSubjects().map(sub => {
+          const cnt = app.questions.filter(q => q.subject === sub.name).length;
           const on = s.subjects.includes(sub.name);
           return '<div class="chip' + (on ? ' on' : '') + '" data-act="toggle-subject" data-subject="' + esc(sub.name) + '">' +
             esc(sub.name) + ' · ' + cnt + '</div>';
@@ -510,7 +579,7 @@
 
   function paperYears() {
     const set = new Set();
-    app.bank.questions.forEach(q => (q.tags || []).forEach(t => {
+    app.questions.forEach(q => (q.tags || []).forEach(t => {
       const m = /^(\d{4})真题$/.exec(String(t));
       if (m) set.add(m[1]);
     }));
@@ -519,7 +588,7 @@
 
   function practicePool() {
     const s = app.setup;
-    let list = app.bank.questions.filter(q => {
+    let list = app.questions.filter(q => {
       if (s.subjects.length && !s.subjects.includes(q.subject)) return false;
       if (s.chapters.length && !s.chapters.includes(q.subject + '|' + q.chapter)) return false;
       if (s.year && !(q.tags || []).includes(s.year + '真题')) return false;
@@ -894,39 +963,45 @@
   /* ================= 模拟考试 ================= */
 
   function viewExamSetup() {
-    const total = app.bank.questions.length;
-    const objAvailable = app.bank.questions.filter(q => q.type !== 'essay').length;
-    const essayAvailable = app.bank.questions.filter(q => q.type === 'essay').length;
-    const ratio = { '数据结构': 11, '计算机组成原理': 11, '操作系统': 10, '计算机网络': 8 };
+    const sc = scene();
+    const ex = sc.exam;
+    const total = app.questions.length;
+    const objAvailable = app.questions.filter(q => q.type !== 'essay').length;
+    const essayAvailable = app.questions.filter(q => q.type === 'essay').length;
+    const subs = sceneSubjects();
+    const ratio = ex.ratio || {};
+    const hasEssay = !!ex.includeEssay;
 
     return '<div class="card">' +
-      '<div class="card-title">按 408 真题结构组卷</div>' +
-      '<div class="card-desc">单项选择题 40 题 × 2 分 = 80 分；综合应用题 7 题 = 70 分；考试时间 180 分钟</div>' +
+      '<div class="card-title">' + esc(ex.title) + '</div>' +
+      '<div class="card-desc">' + esc(ex.desc) + '</div>' +
       '<div class="grid grid-4">' +
-        C.SUBJECTS.map(s => {
-          const have = app.bank.questions.filter(q => q.subject === s.name && q.type !== 'essay').length;
-          const need = ratio[s.name];
+        subs.map(s => {
+          const have = app.questions.filter(q => q.subject === s.name && q.type !== 'essay').length;
+          const need = Number(ratio[s.name] || 0);
           return '<div class="stat"><div class="stat-label">' + esc(s.name) + '</div>' +
-            '<div class="stat-value" style="font-size:20px">' + need + '<small>题</small></div>' +
-            '<div class="stat-foot">' + (have >= need ? '题库可满足' : '题库仅 ' + have + ' 题，会从其他科目补齐') + '</div></div>';
+            '<div class="stat-value" style="font-size:20px">' + (need || '—') + '<small>' + (need ? '题' : '') + '</small></div>' +
+            '<div class="stat-foot">' + (!need ? '本题库未设固定配比' : (have >= need ? '题库可满足' : '题库仅 ' + have + ' 题，会从其他科目补齐')) + '</div></div>';
         }).join('') +
       '</div>' +
       '<div class="row mt24">' +
         '<div class="field" style="margin:0"><label>考试时长（分钟）</label>' +
-          '<input class="input" id="examMinutes" type="number" min="10" max="300" value="' + (app.state.settings.examMinutes || 180) + '" style="width:120px" /></div>' +
-        '<div class="field" style="margin:0"><label>是否包含综合应用题</label><div class="chips">' +
-          '<div class="chip' + (app.state.settings.includeEssay !== false ? ' on' : '') + '" data-act="toggle-essay">' + (app.state.settings.includeEssay !== false ? '包含（主观题交卷后自评）' : '不包含（只考选择题）') + '</div>' +
-        '</div></div>' +
+          '<input class="input" id="examMinutes" type="number" min="10" max="300" value="' + (app.state.settings.examMinutes || ex.minutes) + '" style="width:120px" /></div>' +
+        (hasEssay
+          ? '<div class="field" style="margin:0"><label>是否包含综合应用题</label><div class="chips">' +
+              '<div class="chip' + (app.state.settings.includeEssay !== false ? ' on' : '') + '" data-act="toggle-essay">' + (app.state.settings.includeEssay !== false ? '包含（主观题交卷后自评）' : '不包含（只考选择题）') + '</div>' +
+            '</div></div>'
+          : '') +
         '<div class="grow"></div>' +
         '<button class="btn btn-primary btn-lg" data-act="start-exam" style="align-self:flex-end">开始考试</button>' +
       '</div>' +
-      '<div class="hint mt12">题库现状：客观题 ' + objAvailable + ' 道、综合应用题 ' + essayAvailable + ' 道，共 ' + total + ' 道。</div>' +
+      '<div class="hint mt12">题库现状：客观题 ' + objAvailable + ' 道' + (hasEssay ? '、综合应用题 ' + essayAvailable + ' 道' : '') + '，共 ' + total + ' 道。</div>' +
     '</div>' +
     (paperYears().length
       ? '<div class="card"><div class="card-title">按真题整卷模考</div>' +
           '<div class="card-desc">直接调出某一年的原始试卷（40 道单选 + 7 道综合应用题，分值与当年一致），限时 180 分钟</div>' +
           '<div class="chips">' + paperYears().map(y => {
-            const n = app.bank.questions.filter(q => (q.tags || []).includes(y + '真题')).length;
+            const n = app.questions.filter(q => (q.tags || []).includes(y + '真题')).length;
             return '<div class="chip" data-act="start-exam-paper" data-year="' + y + '">' + y + ' 年 · ' + n + ' 题</div>';
           }).join('') + '</div>' +
         '</div>'
@@ -962,7 +1037,7 @@
 
   // 按年份调出真题整卷（原始题号顺序、原始分值）
   function startExamPaper(year) {
-    const qs = app.bank.questions
+    const qs = app.questions
       .filter(q => (q.tags || []).includes(year + '真题'))
       .sort((a, b) => a.id.localeCompare(b.id));
     if (!qs.length) return U.toast(year + ' 年没有真题');
@@ -976,16 +1051,21 @@
   }
 
   function startExam() {
+    const sc = scene();
+    const ex = sc.exam;
     const minutesInput = document.getElementById('examMinutes');
-    const minutes = Math.max(5, Math.min(300, parseInt(minutesInput && minutesInput.value, 10) || 180));
-    const includeEssay = app.state.settings.includeEssay !== false;
+    const minutes = Math.max(5, Math.min(300, parseInt(minutesInput && minutesInput.value, 10) || ex.minutes || 120));
+    const includeEssay = !!ex.includeEssay && app.state.settings.includeEssay !== false;
     app.state.settings.examMinutes = minutes;
     Store.saveState(app.state);
 
-    const paper = C.buildPaper(app.bank.questions, {
-      objectiveCount: 40,
+    const paper = C.buildPaper(app.questions, {
+      subjects: sceneSubjects().map(s => s.name),
+      ratio: ex.ratio,
+      essayRatio: ex.essayRatio,
+      objectiveCount: ex.objectiveCount,
       includeEssay: includeEssay,
-      objectiveScore: app.state.settings.objectiveScore || 2,
+      objectiveScore: ex.objectiveScore || app.state.settings.objectiveScore || 2,
       seed: Date.now()
     });
     if (!paper.items.length) return U.toast('题库为空，先去导入题目');
@@ -1378,7 +1458,7 @@
   /* ================= 统计 ================= */
 
   function viewStats() {
-    const st = C.computeStats(app.state, app.bank.questions);
+    const st = C.computeStats(app.state, app.questions);
     const exams = app.state.exams.filter(e => e.finishedAt);
     const m = st.mastered;
 
@@ -1440,7 +1520,7 @@
 
   /** 薄弱章节 × 分值权重榜单（批次 1） */
   function weakCard() {
-    const chapters = C.chapterStats(app.state, app.bank.questions);
+    const chapters = C.chapterStats(app.state, app.questions);
     const done = chapters.filter(c => !c.untouched);
     const untouched = chapters.filter(c => c.untouched);
     const top = done.slice(0, 8);
@@ -1489,7 +1569,7 @@
     const kw = String(app.searchQ || '').trim().toLowerCase();
     if (!kw) return [];
     const hits = [];
-    app.bank.questions.forEach(q => {
+    app.questions.forEach(q => {
       const hay = [
         q.stem, q.chapter, q.subject, q.explanation, q.answerText,
         (q.options || []).map(o => o.text).join(' '),
@@ -1549,6 +1629,7 @@
       '<div class="grow">' +
         '<div class="t"><b>' + esc(f.name || f.id || f.file) + '</b>' +
           '<span class="tag tag-subject" style="margin-left:8px">v' + esc(f.version || '1') + '</span>' +
+          (f.scene && C.SCENE_MAP[f.scene] ? '<span class="tag" style="margin-left:6px">' + esc(C.SCENE_MAP[f.scene].short) + '</span>' : '') +
           (f.enabled === false ? '<span class="tag" style="margin-left:6px;background:#fee2e2;color:#991b1b">已停用</span>' : '') +
         '</div>' +
         '<div class="m">' + f.count + ' 题 · ' + esc(subs) + ' · ' + fmtSize(f.size) +
@@ -1639,8 +1720,9 @@
   }
 
   function subjectShort(name) {
-    const map = { '数据结构': '数结', '计算机组成原理': '计组', '操作系统': 'OS', '计算机网络': '计网' };
-    return map[name] || String(name || '').slice(0, 4);
+    const all = [].concat.apply([], C.SCENES.map(s => s.subjects || []));
+    const hit = all.find(s => s.name === name);
+    return (hit && hit.short) || String(name || '').slice(0, 4);
   }
 
   function viewBank() {
@@ -1707,12 +1789,73 @@
     return '<div class="mt12">' + okLine + errs + '</div>';
   }
 
+  /* ================= 首启引导：选择你的考试 ================= */
+
+  function viewOnboard() {
+    const picked = app._onboardPick || (app.state.settings.scenes || ['kaoyan']).slice();
+    const cards = C.SCENES.map(s => {
+      const on = picked.indexOf(s.id) >= 0;
+      return '<div class="ob-card' + (on ? ' on' : '') + '" data-act="ob-pick" data-scene="' + s.id + '">' +
+        '<div class="ob-check">' + (on ? '✓' : '') + '</div>' +
+        '<div class="ob-short">' + esc(s.short) + '</div>' +
+        '<div class="ob-name">' + esc(s.name) + '</div>' +
+        '<div class="ob-tag">' + esc(s.tag) + '</div>' +
+        '<div class="ob-desc">' + esc(s.desc) + '</div>' +
+      '</div>';
+    }).join('');
+    const none = picked.length === 0;
+    return '<div class="ob-wrap">' +
+      '<div class="ob-head">' +
+        '<h2>先选一下你要考什么</h2>' +
+        '<p>可以多选（比如自己考研、对象考公）。每个场景有独立的科目、组卷结构和题库归属，学习记录共用一份，之后在「设置 → 考试场景」里随时能改。</p>' +
+      '</div>' +
+      '<div class="ob-cards">' + cards + '</div>' +
+      '<div class="ob-foot">' +
+        '<span class="muted small">' + (none ? '至少选一个' : '已选 ' + picked.length + ' 个') + ' · 之后导入的题库会按科目自动归到对应场景</span>' +
+        '<div class="right"><button class="btn btn-primary btn-lg" data-act="ob-done"' + (none ? ' disabled' : '') + '>进入</button></div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function finishOnboard() {
+    const picked = (app._onboardPick || []).filter(id => !!C.SCENE_MAP[id]);
+    if (!picked.length) return U.toast('至少选一个场景');
+    app.state.settings.scenes = picked;
+    app.state.settings.sceneOnboarded = true;
+    if (picked.indexOf(app.state.scene) < 0) app.state.scene = picked[0];
+    app._onboardPick = null;
+    Store.saveState(app.state);
+    applyScene();
+    render();
+    U.toast('已进入「' + scene().name + '」');
+  }
+
   /* ================= 设置 ================= */
+
+  /** 设置页：考试场景（多选启用 + 当前场景） */
+  function sceneCard() {
+    const on = (app.state.settings.scenes || []).slice();
+    return '<div class="card"><div class="card-title">考试场景</div>' +
+      '<div class="card-desc">选中的场景会出现在左侧切换器里；每个场景的题库、科目、组卷结构互不打扰，学习记录共用一份。</div>' +
+      '<div class="scene-cards">' + C.SCENES.map(s => {
+        const enabled = on.indexOf(s.id) >= 0;
+        const cur = app.scene === s.id;
+        return '<div class="scene-card' + (enabled ? ' on' : '') + '" data-act="scene-toggle" data-scene="' + s.id + '">' +
+          '<div class="sc-top"><span class="sc-short">' + esc(s.short) + '</span>' +
+          (cur ? '<span class="tag tag-green">当前</span>' : (enabled ? '<span class="tag">已启用</span>' : '<span class="tag">未启用</span>')) + '</div>' +
+          '<div class="sc-name">' + esc(s.name) + '</div>' +
+          '<div class="sc-tag">' + esc(s.tag) + '</div>' +
+          '<div class="sc-desc">' + esc(s.desc) + '</div>' +
+          '</div>';
+      }).join('') + '</div>' +
+      '<div class="hint mt12">启用两个及以上场景时，左侧品牌下方会出现切换按钮；也可以点上面的卡片启停。</div></div>';
+  }
 
   function viewSettings() {
     const s = app.state.settings;
     const p = app.info || {};
-    return '<div class="card"><div class="card-title">外观</div><div class="card-desc">主题、字号与试卷版式，点一下立即生效，不需要重启</div>' +
+    return sceneCard() +
+      '<div class="card mt16"><div class="card-title">外观</div><div class="card-desc">主题、字号与试卷版式，点一下立即生效，不需要重启</div>' +
         (window.Theme ? Theme.pickerHtml() : '<div class="hint">外观模块未加载</div>') +
       '</div>' +
       '<div class="grid grid-2 mt16">' +
@@ -1751,7 +1894,7 @@
     '<div class="card mt16"><div class="card-title">关于</div>' +
       '<div class="small muted" style="line-height:2">' +
       '408 刷题 v' + esc(p.version || '1.0.0') + ' · Electron ' + esc(p.electron || '-') + ' · ' + esc(p.platform || '-') + '<br>' +
-      '题库结构：数据结构 45 分 / 计算机组成原理 45 分 / 操作系统 35 分 / 计算机网络 25 分，总分 150 分，考试时间 180 分钟。<br>' +
+      '题库结构：' + esc(scene().name) + ' · ' + esc(scene().exam.desc) + '<br>' +
       '快捷键：练习中按 <span class="kbd">A</span>~<span class="kbd">F</span> 选项，<span class="kbd">1</span>~<span class="kbd">6</span> 选项，<span class="kbd">Enter</span> 提交 / 下一题，<span class="kbd">←</span> <span class="kbd">→</span> 翻题，<span class="kbd">F</span> 收藏本题，<span class="kbd">Ctrl</span>+<span class="kbd">J</span> 打开 AI 小助手，<span class="kbd">Esc</span> 关闭弹层。' +
       '</div></div>';
   }
@@ -2043,7 +2186,7 @@
         }
         /* ---- 批次 1：复习闭环 ---- */
         case 'start-review': {
-          const queue = C.reviewQueue(app.state, app.bank.questions);
+          const queue = C.reviewQueue(app.state, app.questions);
           const scope = el.dataset.scope;
           const items = (scope === 'overdue' ? queue.overdue : queue.items).map(x => x.q);
           if (!items.length) return U.toast('今天没有到期的复习');
@@ -2082,15 +2225,15 @@
           break;
         }
         case 'supplement-weak': {
-          const chapters = C.chapterStats(app.state, app.bank.questions);
-          const items = C.pickSupplement(app.bank.questions, chapters, 20);
+          const chapters = C.chapterStats(app.state, app.questions);
+          const items = C.pickSupplement(app.questions, chapters, 20);
           if (!items.length) return U.toast('题库里没有可补的题');
           startPractice({ items: items, title: '薄弱章节补 20 题' });
           break;
         }
         case 'practice-chapter': {
           const sub = el.dataset.subject, ch = el.dataset.chapter;
-          const items = C.pickQuestions(app.bank.questions, { subjects: [sub], chapters: [sub + '|' + ch], count: 10 });
+          const items = C.pickQuestions(app.questions, { subjects: [sub], chapters: [sub + '|' + ch], count: 10 });
           if (!items.length) return U.toast('这个章节没有题目');
           startPractice({ items: items, title: ch + ' · 10 题' });
           break;
@@ -2188,6 +2331,33 @@
         }
         case 'open-bank-dir': await Store.openDir(); break;
         case 'pack-open-dir': await Store.packOpenDir(); break;
+        case 'ob-pick': {
+          const cur = (app._onboardPick || (app.state.settings.scenes || ['kaoyan'])).slice();
+          const i = cur.indexOf(el.dataset.scene);
+          if (i >= 0) cur.splice(i, 1); else cur.push(el.dataset.scene);
+          app._onboardPick = cur;
+          render();
+          break;
+        }
+        case 'ob-done': finishOnboard(); break;
+        case 'scene-set': setScene(el.dataset.scene); break;
+        case 'scene-toggle': {
+          const id = el.dataset.scene;
+          const list = (app.state.settings.scenes || []).slice();
+          const i = list.indexOf(id);
+          if (i >= 0) {
+            if (list.length === 1) return U.toast('至少留一个场景');
+            list.splice(i, 1);
+          } else {
+            list.push(id);
+          }
+          app.state.settings.scenes = C.SCENES.map(s => s.id).filter(x => list.indexOf(x) >= 0);
+          if (app.state.settings.scenes.indexOf(app.state.scene) < 0) app.state.scene = app.state.settings.scenes[0];
+          Store.saveState(app.state);
+          applyScene();
+          render();
+          break;
+        }
         case 'pack-pick-file': {
           const r = await Store.packPickFile();
           if (!r || !r.ok) return;
@@ -2502,6 +2672,18 @@
   }
 
   /* ================= 启动 ================= */
+  // 自检脚本 / 调试用：只暴露只读入口，不参与业务
+  window.QuizApp = {
+    get state() { return app.state; },
+    get scene() { return app.scene; },
+    get questions() { return app.questions; },
+    get qmap() { return app.qmap; },
+    get route() { return app.route; },
+    sceneById: (id) => C.sceneById(id),
+    sceneSubjects: () => sceneSubjects(),
+    filterByScene: (id) => C.filterByScene(app.bank.questions, id)
+  };
+
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();
