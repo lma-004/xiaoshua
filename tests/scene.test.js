@@ -175,17 +175,26 @@ t('manifest 归一化保留 scene', () => {
   assert.strictEqual(C.normalizeManifest({ name: 'x', scene: 'gongkao' }).scene, 'gongkao');
 });
 
-console.log('\n[8] 内置行测示例题库');
-t('示例包能被解析出 15 道题', () => {
-  const dir = path.join(__dirname, '..', 'bank', 'packs', '行测示例');
+console.log('\n[8] 内置行测题库');
+t('行测题库能被完整解析（五大模块、含材料题）', () => {
+  const dir = path.join(__dirname, '..', 'bank', 'packs', '行测题库');
   const man = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
   const items = JSON.parse(fs.readFileSync(path.join(dir, 'items.json'), 'utf8'));
-  const r = C.packToQuestions(items, man, []);
+  const groups = JSON.parse(fs.readFileSync(path.join(dir, 'groups.json'), 'utf8'));
+  const r = C.packToQuestions(items, man, groups);
   assert.strictEqual(r.errors.length, 0);
-  assert.strictEqual(r.questions.length, 15);
+  assert.ok(r.questions.length >= 700, '题量应在上千级，实际 ' + r.questions.length);
+  assert.strictEqual(r.questions.length, items.length);
   assert.ok(r.questions.every(q => q.scene === 'gongkao'));
   assert.deepStrictEqual(Array.from(new Set(r.questions.map(q => q.subject))).sort(),
     ['判断推理', '常识判断', '数量关系', '资料分析', '言语理解与表达'].sort());
+  // 资料分析必须带材料前缀，否则题干问不到数
+  const data = r.questions.filter(q => q.subject === '资料分析');
+  assert.ok(data.length >= 40, '资料分析题量 ' + data.length);
+  assert.ok(data.every(q => /【材料】/.test(q.stem)), '资料分析题都应带【材料】前缀');
+  // 每题都有解析、答案合法
+  assert.ok(r.questions.every(q => q.explanation && q.explanation.length >= 40));
+  assert.ok(r.questions.every(q => q.answer && q.answer.length === 1 && 'ABCD'.indexOf(q.answer[0]) >= 0));
 });
 
 console.log('\n结果：' + passed + ' 通过，' + (process.exitCode ? '有失败' : '0 失败'));
