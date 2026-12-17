@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   info: () => ipcRenderer.invoke('app:info'),
+  setNativeTheme: (mode) => ipcRenderer.send('ui:native-theme', mode),
   loadBank: () => ipcRenderer.invoke('bank:load'),
   importBank: (payload) => ipcRenderer.invoke('bank:import', payload),
   deleteBank: (file) => ipcRenderer.invoke('bank:delete', file),

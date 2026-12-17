@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, protocol, nativeTheme } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -8,6 +8,8 @@ const Core = require('./src/js/core.js');
 // 否则改名后 userData 换到新目录，老用户的学习记录 / 错题本 / AI 配置会像被清空
 app.setName('408-Quiz');
 try { app.setAppUserModelId('com.xiaoshua.quiz'); } catch (e) { /* 只在 Windows 有意义 */ }
+// 标题栏默认浅色，等渲染层拿到用户选的主题后再同步（避免系统深色模式下挂一条黑边）
+try { nativeTheme.themeSource = 'light'; } catch (e) { /* 忽略 */ }
 
 // 题库图片走自定义协议，题库里的绝对路径在加载时改写成 quizimg://bank/...，换机器不裂图
 protocol.registerSchemesAsPrivileged([{
@@ -507,6 +509,14 @@ function registerIpc() {
     electron: process.versions.electron,
     platform: process.platform
   }));
+
+  // 窗口标题栏（Windows 的深色/浅色）跟随软件自己的主题走，
+  // 否则系统是深色、软件用浅色主题时，顶上会挂一条突兀的黑条
+  ipcMain.on('ui:native-theme', (e, mode) => {
+    try {
+      nativeTheme.themeSource = mode === 'dark' ? 'dark' : (mode === 'system' ? 'system' : 'light');
+    } catch (err) { /* 忽略 */ }
+  });
 
   ipcMain.handle('bank:load', () => loadBank());
 

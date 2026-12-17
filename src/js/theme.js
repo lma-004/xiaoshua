@@ -46,6 +46,12 @@
     root.setAttribute('data-layout', prefs.layout);
     root.style.setProperty('--fs-scale', String(FONT_SIZES[prefs.fontSize] || 1));
     root.style.colorScheme = actual === 'dark' ? 'dark' : 'light';
+    // 让 Windows 标题栏跟着主题变；prefs.theme 是「跟随系统」时交还给系统
+    try {
+      if (window.api && window.api.setNativeTheme) {
+        window.api.setNativeTheme(prefs.theme === 'auto' ? 'system' : (actual === 'dark' ? 'dark' : 'light'));
+      }
+    } catch (e) { /* 忽略 */ }
   }
 
   function set(patch, opts) {
