@@ -11,6 +11,10 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # 跑在 GitHub 的机器上也可能拿不到 electron 的二进制，统一走国内镜像，省得时不时挂
+      ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
+      ELECTRON_BUILDER_BINARIES_MIRROR: https://registry.npmmirror.com/-/binary/electron-builder-binaries/
     steps:
       - uses: actions/checkout@v4
 
@@ -35,8 +39,6 @@ jobs:
           node tests/price.test.js
 
       - name: 打包 Windows 绿色版
-        env:
-          ELECTRON_BUILDER_BINARIES_MIRROR: https://registry.npmmirror.com/-/binary/electron-builder-binaries/
         run: npx electron-builder --win --x64 --publish never
 
       - name: 上传构建产物（手动跑的也能下载）

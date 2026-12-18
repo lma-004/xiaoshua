@@ -1,0 +1,51 @@
+{
+  "subject": "计算机网络",
+  "note": "测试用小题库（手写，非真题），仅供 tests/ 里的用例使用",
+  "questions": [
+    {
+      "subject": "计算机网络",
+      "chapter": "传输层",
+      "type": "single",
+      "difficulty": 2,
+      "stem": "TCP 三次握手中，第二个报文段的标志位是（　）。",
+      "options": [
+        "SYN=1, ACK=0",
+        "SYN=1, ACK=1",
+        "SYN=0, ACK=1",
+        "FIN=1, ACK=1"
+      ],
+      "answer": "B",
+      "explanation": "第二次握手服务器同时确认客户端并发出自己的 SYN，因此 SYN 与 ACK 都置 1。"
+    },
+    {
+      "subject": "计算机网络",
+      "chapter": "传输层",
+      "type": "single",
+      "difficulty": 2,
+      "stem": "UDP 协议提供的是（　）服务。",
+      "options": [
+        "面向连接的可靠传输",
+        "无连接的不可靠传输",
+        "面向连接的不可靠传输",
+        "无连接的可靠传输"
+      ],
+      "answer": "B",
+      "explanation": "UDP 无连接、不保证可靠与顺序，开销小、时延低，适合实时音视频与 DNS 查询。"
+    },
+    {
+      "subject": "计算机网络",
+      "chapter": "网络层",
+      "type": "single",
+      "difficulty": 2,
+      "stem": "IPv4 地址 192.168.1.130/26 所在子网的广播地址是（　）。",
+      "options": [
+        "192.168.1.127",
+        "192.168.1.128",
+        "192.168.1.191",
+        "192.168.1.255"
+      ],
+      "answer": "C",
+      "explanation": "/26 的块大小为 64，130 落在 128~191 这一段；主机位全 1 即 191 为广播地址。"
+    }
+  ]
+}

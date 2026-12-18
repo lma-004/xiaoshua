@@ -1,0 +1,47 @@
+{
+  "subject": "操作系统",
+  "note": "测试用小题库（手写，非真题），仅供 tests/ 里的用例使用",
+  "questions": [
+    {
+      "subject": "操作系统",
+      "chapter": "进程与线程",
+      "type": "single",
+      "difficulty": 2,
+      "stem": "同一进程内的多个线程之间，不共享的是（　）。",
+      "options": [
+        "进程的地址空间",
+        "进程的全局变量",
+        "进程打开的文件",
+        "各线程的栈和寄存器现场"
+      ],
+      "answer": "D",
+      "explanation": "线程共享地址空间、全局变量与打开的文件；私有的是栈、寄存器现场和程序计数器。"
+    },
+    {
+      "subject": "操作系统",
+      "chapter": "虚拟内存",
+      "type": "single",
+      "difficulty": 2,
+      "stem": "下列页面置换算法中，可能出现 Belady 异常的是（　）。",
+      "options": [
+        "LRU",
+        "FIFO",
+        "OPT",
+        "CLOCK"
+      ],
+      "answer": "B",
+      "explanation": "物理块增多而缺页率上升称为 Belady 异常，只有 FIFO 会出现；LRU、OPT 属于栈式算法不会。"
+    },
+    {
+      "subject": "操作系统",
+      "chapter": "死锁",
+      "type": "essay",
+      "difficulty": 3,
+      "stem": "简述产生死锁的四个必要条件，并说明为什么破坏其中任一条件即可避免死锁。",
+      "options": [],
+      "answer": "",
+      "answerText": "互斥、请求并保持、不可剥夺、循环等待。四个条件同时成立才可能死锁，因此破坏任一条件（如资源可剥夺、一次性申请全部资源、按序申请资源）即可避免死锁。",
+      "explanation": "答题时先列四个条件，再各举一种破坏手段即可拿满要点分。"
+    }
+  ]
+}
