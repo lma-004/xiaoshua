@@ -35,16 +35,16 @@ Electron + 原生 JS，没有框架、没有构建步骤，改一行 HTML/CSS �
 
 ## 下载与运行
 
-到 [Releases](../../releases) 下载两个东西：
+到 [Releases](https://github.com/lma-004/xiaoshua/releases) 下载两个东西（文件名是英文，内容是中文）：
 
-1. `小刷-x.x.x-win-x64.exe` —— 绿色版，双击即用，不用安装（首次启动会解压到临时目录，慢几秒）
-2. `小刷题库-xxx.zip` —— 题库，**必须装**，不然打开是空框架
+1. `xiaoshua-x.x.x-win-x64.exe` —— 绿色版，双击即用，不用安装（首次启动会解压到临时目录，慢几秒）
+2. `xiaoshua-bank-xxxx.zip` —— 题库，**必须装**，不然打开是空框架
 
 没有做代码签名，Windows 可能拦一下：点「更多信息」→「仍要运行」。
 
 ### 装题库
 
-把 `小刷题库-xxx.zip` 解压后的内容放到：
+把 `xiaoshua-bank-xxxx.zip` 解压后的内容放到：
 
 ```
 %APPDATA%\408-Quiz\bank\

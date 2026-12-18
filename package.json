@@ -43,7 +43,7 @@
       ]
     },
     "portable": {
-      "artifactName": "小刷-${version}-win-x64.exe",
+      "artifactName": "xiaoshua-${version}-win-x64.exe",
       "requestExecutionLevel": "user"
     },
     "nsis": {
