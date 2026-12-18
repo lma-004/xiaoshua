@@ -4,7 +4,7 @@
   "description": "小刷：考研 408 / 考公行测刷题桌面程序——章节练习 / 今日复习 / 错题本 / 收藏 / 模拟考试 / 学习统计 / AI 小助手 / 题库导入",
   "main": "main.js",
   "author": "小刷",
-  "license": "MIT",
+  "license": "GPL-3.0",
   "private": true,
   "scripts": {
     "start": "electron .",
@@ -22,7 +22,6 @@
     "directories": {
       "output": "release"
     },
-    "electronDist": "node_modules/electron/dist",
     "files": [
       "main.js",
       "preload.js",
